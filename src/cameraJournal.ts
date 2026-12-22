@@ -1,3 +1,4 @@
+import { sessionKey } from './types';
 import type { CameraKeyframe, RecordingSession } from './types';
 
 type CameraJournal = { from: number; frames: CameraKeyframe[] };
@@ -21,9 +22,9 @@ function read(boardId: string, sessionId: string): CameraJournal | null {
 // If storage is unavailable, the caller must retain eager IndexedDB saving.
 export function journalCameraTrack(boardId: string, recording: RecordingSession, from: number) {
   try {
-    const previous = read(boardId, recording.createdAt);
+    const previous = read(boardId, sessionKey(recording));
     const start = Math.min(previous?.from ?? from, from);
-    window.sessionStorage.setItem(key(boardId, recording.createdAt), JSON.stringify({
+    window.sessionStorage.setItem(key(boardId, sessionKey(recording)), JSON.stringify({
       from: start, frames: recording.cameraTrack?.slice(start) || [],
     } satisfies CameraJournal));
     return true;
@@ -35,7 +36,7 @@ export function discardCameraJournal(boardId: string, sessionId: string) {
 }
 
 export function acknowledgeCameraTrack(boardId: string, recording: RecordingSession) {
-  const journal = read(boardId, recording.createdAt);
+  const journal = read(boardId, sessionKey(recording));
   if (!journal) return;
   const track = recording.cameraTrack || [];
   const count = Math.min(journal.frames.length, Math.max(0, track.length - journal.from));
@@ -44,15 +45,15 @@ export function acknowledgeCameraTrack(boardId: string, recording: RecordingSess
   if (!count || !journal.frames.slice(0, count).every((frame, i) =>
     fields.every(field => frame[field] === track[journal.from + i][field]))) return;
   try {
-    if (count === journal.frames.length) discardCameraJournal(boardId, recording.createdAt);
-    else window.sessionStorage.setItem(key(boardId, recording.createdAt), JSON.stringify({
+    if (count === journal.frames.length) discardCameraJournal(boardId, sessionKey(recording));
+    else window.sessionStorage.setItem(key(boardId, sessionKey(recording)), JSON.stringify({
       from: journal.from + count, frames: journal.frames.slice(count),
     } satisfies CameraJournal));
   } catch { /* The existing journal remains safe to replay. */ }
 }
 
 export function recoverCameraTrack(boardId: string, recording: RecordingSession): RecordingSession {
-  const journal = read(boardId, recording.createdAt);
+  const journal = read(boardId, sessionKey(recording));
   const track = recording.cameraTrack || [];
   if (!journal || journal.from > track.length || journal.from + journal.frames.length <= track.length) return recording;
   return { ...recording, cameraTrack: [...track, ...journal.frames.slice(track.length - journal.from)] };

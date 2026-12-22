@@ -329,7 +329,7 @@ describe('App setup details panel', () => {
   });
 
   it('creates text cards and persists front text/color edits with undo', async () => {
-    const { container } = await renderAppReady();
+    await renderAppReady();
 
     await userEvent.click(screen.getByRole('button', { name: 'Text card' }));
 
@@ -348,8 +348,8 @@ describe('App setup details panel', () => {
     expect(createdCard.meta.frontText).toBe(createdCardName);
     expect(createdCard.meta.color).toBe('slate');
 
-    const createdCardEl = container.querySelector(`[data-testid="card-${createdCard.id}"]`) as HTMLElement;
-    expect(createdCardEl).toBeTruthy();
+    // The creation transaction commits before the card appears on the board.
+    const createdCardEl = await screen.findByTestId(`card-${createdCard.id}`);
     await userEvent.click(createdCardEl);
 
     const frontTextInput = screen.getByLabelText('Text on card') as HTMLInputElement;

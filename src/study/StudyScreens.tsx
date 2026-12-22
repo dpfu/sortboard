@@ -1,3 +1,4 @@
+import { sessionKey } from '../types';
 import { ArrowRight, Download, Play, Check, PanelsTopLeft } from 'lucide-react';
 import type { CardData, RecordingSession } from '../types';
 import { studyScores, type StudyDefinition } from './model';
@@ -52,7 +53,7 @@ export function StudyScreens({ study, recordings, cards, busy, status, onStart, 
         <button className="btn studyPrimary" disabled={busy} onClick={() => onStart(next)}>
           {recordings[next] ? `Resume round ${next + 1}` : next ? `Continue to round ${next + 1}` : 'Start sorting'}<ArrowRight /></button>
       </section> : <>
-        <StudyComparison key={`${study.id}:${recordings.map(r => r?.createdAt).join(':')}`} study={study} recordings={recordings} cards={cards} busy={busy} onReplay={onReplay} onPreview={onPreview} />
+        <StudyComparison key={`${study.id}:${recordings.map(r => r && sessionKey(r)).join(':')}`} study={study} recordings={recordings} cards={cards} busy={busy} onReplay={onReplay} onPreview={onPreview} />
         {copy.compareQuestions.length ? <details className="studyComparisonQuestions"><summary>Discussion prompts</summary>
           <ul>{copy.compareQuestions.map(q => <li key={q}>{q}</li>)}</ul>
         </details> : null}

@@ -44,6 +44,8 @@ Every Q-Sort uses the same task-based flow, including a single round. In Setup, 
 
 The resulting project uses the clean Q-Sort board with its current task above the grid. **Edit Q-Sort design** reopens the editor; **Participant view** previews the participant introduction. Importing a prepared study opens that introduction directly. Participants can replay each saved round directly from its result overview, discuss their choices and continue to an empty grid with the cards reshuffled. A paused or interrupted round can be resumed. The final comparison shows one large card beside miniature distributions for each task, with its placements highlighted. **Choose images** (or **Choose cards**) selects up to four cards to discuss. Replay is available beside each task; the selection stays in this tab when returning. **Discussion prompts** opens the optional questions.
 
+Cards are locked as soon as the first round starts, including while it is paused. Use **Workspace** and **Create editable copy** to change the cards in a fresh project without recordings.
+
 **Export study** includes the original media, task statements, recordings, image credits and a `results.csv` table. **New participant** creates a fresh project while preserving earlier results. Saving a changed design prepares fresh rounds and keeps previous recordings available in **Recordings**. Each new recording stores its task, scale and labels. Earlier Q-Sort recordings remain replayable. Open and Closed sort keep their existing workspace flow.
 
 Large Q-Sorts scroll vertically. While dragging, hold a card near the upper or lower board edge to reach an offscreen place; the card follows the pointer as the board scrolls. Image trays and grid places stay fixed. Large sets therefore require more scrolling; double-click an image for a larger preview.
@@ -60,7 +62,9 @@ The welcome screen links to the library; **Demo projects** reopens it from Setup
 
 ## Local data and exports
 
-Projects, media, and recordings are stored in the browser with IndexedDB. SortBoard does not upload them.
+Projects, media, and recordings are stored in the browser with IndexedDB. SortBoard does not upload them. Open the workspace in one tab at a time. If you see a notice in a second tab, close the first tab and choose **Try again**.
+
+Importing a project creates separate local identifiers and preserves recording times. For older studies with multiple attempts at the same task, the comparison, round replay and CSV use the most recently completed attempt. Earlier recordings remain available in **Recordings**. If the study cards differ across rounds or from the board, inspect the recordings individually. SortBoard blocks the combined result and export in that case.
 
 Clearing browser site data removes local projects. Export important work regularly with **Export project**.
 

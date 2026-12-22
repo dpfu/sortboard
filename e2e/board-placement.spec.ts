@@ -88,9 +88,14 @@ for (const width of [900, 1454]) {
     const repositioned = await poses(page);
     for (const id of ids.filter(id => id !== ids[1])) expect(repositioned[id]).toEqual(assigned[id]);
     await expect(targets.first().locator('.boardSurface__count')).toHaveText('1');
-    await page.setViewportSize({ width: width - 100, height: 850 });
-    expect(await poses(page)).toEqual(repositioned);
-    await page.setViewportSize({ width, height: 979 });
+    for (const viewport of [{ width: width - 100, height: 850 }, { width, height: 979 }]) {
+      await page.setViewportSize(viewport);
+      // During resize Motion clears transforms to measure constraints, then
+      // reapplies them on the next frame. Compare the rendered board both ways.
+      await page.evaluate(() => new Promise<void>(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect(await poses(page)).toEqual(repositioned);
+    }
 
     let remaining = 14;
     for (const id of ids.filter(id => id !== ids[1])) {

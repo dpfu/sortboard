@@ -228,7 +228,9 @@ export interface StackKeyframe {
 export interface RecordingSession {
   studyRound?: import('./study/model').StudyRoundRecording;
   version: 5;
-  createdAt: string; // ISO
+  createdAt: string; // Original ISO start time, unchanged by transfer.
+  completedAt?: string;
+  sessionId?: string; // Older recordings used createdAt as the local key.
   cardW: number;
   cardH: number;
   boardW: number;
@@ -246,4 +248,8 @@ export interface RecordingSession {
   // zooming and panning do not inflate the recorded card-action count.
   cameraTrack?: CameraKeyframe[];
   stackTrack?: StackKeyframe[];
+}
+
+export function sessionKey(recording: RecordingSession) {
+  return recording.sessionId ?? recording.createdAt;
 }

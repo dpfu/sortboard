@@ -294,8 +294,12 @@ export function Board({
       const card = currentCards.find((entry) => entry.id === id);
       if (!card) return;
       const dims = cardDimsByIdRef.current.get(id) || getCardDimensions(card, cardLayoutMode, baseCardWidth);
+      const focused = document.activeElement;
       const restoreCardFocus = () => {
         window.requestAnimationFrame(() => {
+          // A fast Tab or click may already have selected another card.
+          // Never send its next keyboard move back to the previous card.
+          if (document.activeElement !== focused && focused?.isConnected) return;
           const expectedTestId = `card-${id}`;
           const element = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="card-"]')).find(
             (candidate) => candidate.dataset.testid === expectedTestId

@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { testStudy, testStudyArchive } from './testFixtures/study';
 import { stackFrame } from './stackRecording';
 import { buildReplayIndex, replayCardsAt } from './replayIndex';
 import { createWorkflowForTemplate, WIDGET_ZONE_CONTENT } from './workflow';
@@ -149,6 +150,74 @@ describe('current persistence schema', () => {
     await persist.persistDeleteAll();
   });
 
+  it('never overwrites a completed study round, even from a stale tab', async () => {
+    const rec = recording();
+    rec.studyRound = { id: 'one', title: 'One', prompt: 'Rank' };
+    const stale = { version: 1 as const, id: rec.createdAt, boardId: 'p', updatedAt: 1, recording: rec };
+    await persist.persistPutSession(stale);
+    const completed = { ...rec, studyRound: { ...rec.studyRound, completedAt: '2026-02-02T00:01:00Z' } };
+    await persist.persistPutSession({ ...stale, recording: completed });
+    await expect(persist.persistPutSession(stale)).rejects.toThrow(/completed/i);
+    await expect(persist.persistPutSession({ ...stale, boardId: 'other' })).rejects.toThrow();
+    expect((await persist.persistListSessions('p'))[0].recording.studyRound).toEqual(completed.studyRound);
+  });
+
+  it('serializes competing study starts and rejects stale edits to the locked board', async () => {
+    const { projectId } = await persist.persistImportProjectZip(new Blob([new Uint8Array(await testStudyArchive())]));
+    const original = (await persist.persistGetBoard(projectId))!;
+    const start = { ...recording(original.cards, original.workflow), studyRound: testStudy.rounds[0] };
+    const results = await Promise.allSettled(['first', 'second'].map(sessionId =>
+      persist.persistStudyRoundStart({ ...original, activeSessionId: sessionId }, { ...start, sessionId })));
+    expect(results.map(r => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(await persist.persistListSessions(projectId)).toHaveLength(1);
+    const changed = original.cards.map((c, i) => i ? c : { ...c, meta: { ...c.meta, name: 'Renamed' } });
+    await expect(persist.persistPutBoard({ ...original, cards: changed })).rejects.toThrow(/locked/i);
+    await expect(persist.persistStudyRoundStart({ ...original, cards: changed }, {
+      ...start, sessionId: 'other', cardsAtStart: changed, studyRound: testStudy.rounds[1],
+    })).rejects.toThrow(/material/i);
+    expect((await persist.persistGetBoard(projectId))?.cards).toEqual(original.cards);
+    expect(await persist.persistListSessions(projectId)).toHaveLength(1);
+  });
+
+  it('allows inspection of legacy mixed studies but blocks combined export', async () => {
+    const { projectId } = await persist.persistImportProjectZip(new Blob([new Uint8Array(await testStudyArchive())]));
+    const original = (await persist.persistGetBoard(projectId))!;
+    const start = { ...recording(original.cards, original.workflow), studyRound: testStudy.rounds[0] };
+    await persist.persistStudyRoundStart({ ...original, activeSessionId: start.createdAt }, start);
+    const archive = await persist.persistExportProjectZip(projectId);
+    const mixed = await mutateZip(archive, async zip => {
+      const board = JSON.parse(await zip.file('board.json').async('string'));
+      board.cards[0].meta.name = 'Edited after starting';
+      zip.file('board.json', JSON.stringify(board));
+    });
+    const copy = await persist.persistImportProjectZip(mixed);
+    const [saved] = await persist.persistListSessions(copy.projectId);
+    expect(saved.recording.cardsAtStart[0].meta.name).toBe(original.cards[0].meta.name);
+    await expect(persist.persistExportProjectZip(copy.projectId)).rejects.toThrow(/material/i);
+    await expect(persist.persistExportProjectZip(projectId)).resolves.toBeInstanceOf(Blob);
+  });
+
+  it('keeps completed standard recordings immutable across repeat imports with the same timestamps', async () => {
+    const rec = { ...recording(), completedAt: '2026-02-02T00:01:00Z' };
+    const row = { version: 1 as const, id: rec.createdAt, boardId: 'p', updatedAt: 1, recording: rec };
+    await persist.persistPutProject({ id: 'p', name: 'Test', version: 1, createdAt: 1, updatedAt: 2 });
+    await persist.persistPutBoard({ ...board('p'), activeSessionId: row.id });
+    await persist.persistPutSession(row);
+    await persist.persistPutSession(row);
+    await expect(persist.persistPutSession({ ...row, recording: recording() })).rejects.toThrow(/completed/i);
+    await expect(persist.persistDeleteSession(row.id)).rejects.toThrow(/completed/i);
+    const zip = await persist.persistExportProjectZip('p');
+    const ids = new Set([row.id]);
+    for (let i = 0; i < 2; i++) {
+      const { projectId } = await persist.persistImportProjectZip(zip);
+      const [copy] = await persist.persistListSessions(projectId);
+      expect(copy.recording).toMatchObject({ createdAt: rec.createdAt, completedAt: rec.completedAt, sessionId: copy.id });
+      expect((await persist.persistGetBoard(projectId))?.activeSessionId).toBe(copy.id);
+      expect(ids.has(copy.id)).toBe(false);
+      ids.add(copy.id);
+    }
+  });
+
   it('stores file assets as typed blobs', async () => {
     const fileAsset = new File(['hello'], 'tiny-image.png', { type: 'image/png' });
 
@@ -183,6 +252,8 @@ describe('current persistence schema', () => {
     const importedBoard = await persist.persistGetBoard(imported.projectId);
     expect(importedBoard!.cards.map(card => card.widgetAssignments![stageId]!.slotIndex)).toEqual([0,2]);
     const restored = (await persist.persistListSessions(imported.projectId))[0].recording;
+    expect(restored.createdAt).toBe(rec.createdAt);
+    expect((await persist.persistGetProject(imported.projectId))?.createdAt).toBe(1);
     expect(restored.cardsAtStart.map(card => card.widgetAssignments![stageId]!.slotIndex)).toEqual([0,2]);
     const index = buildReplayIndex(restored);
     const final = replayCardsAt(restored,index,index.durationMs + 1);

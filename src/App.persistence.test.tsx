@@ -175,6 +175,25 @@ describe('App pending persistence', () => {
     expect(boardCardName(board!, cardId)).toBe('Sorting start snapshot');
   });
 
+  it('keeps the finish marker when pagehide interrupts a pending save', async () => {
+    await renderAppReady();
+    const persist = await import('./persist');
+    const projectId = await persist.persistGetActiveProjectId();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    putSessionHooks.before = async session => {
+      if (!session.recording.completedAt) await pending;
+    };
+    await userEvent.click(screen.getByRole('button', { name: 'Start sorting' }));
+    const finish = await screen.findByRole('button', { name: 'Finish sorting' });
+    fireEvent.click(finish);
+    fireEvent(window, new Event('pagehide'));
+    release();
+    await waitFor(async () => {
+      expect((await persist.persistListSessions(projectId!))[0]?.recording.completedAt).toBeTruthy();
+    });
+  });
+
   it('starts persistence before pagehide even when the board has no measurable size', async () => {
     observedBoardWidth = 0;
     observedBoardHeight = 0;

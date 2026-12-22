@@ -1,10 +1,11 @@
+import { sessionKey } from './types';
 import { ProjectMenu } from './ProjectMenu';
 import { ControlsDialog } from './ControlsDialog';
 import { WelcomeDialog } from './WelcomeDialog';
 import { StudyScreens } from './study/StudyScreens';
 import { StudySetupDialog } from './study/StudySetupDialog';
 import { studyCopy } from './study/copy';
-import { prepareStudyRound, normalizeStudy, studyRecordings, journalStudyRecording, readStudyJournal, clearStudyJournal, type StudyDefinition } from './study/model';
+import { prepareStudyRound, normalizeStudy, studyRecordings, studyMaterialIssue, journalStudyRecording, readStudyJournal, clearStudyJournal, type StudyDefinition } from './study/model';
 import { persistStudyRoundStart, persistCreateStudyParticipant, persistStudyDesign } from './persist';
 import { buildStackBadges, stackFrame, stackFrameAt } from './stackRecording';
 import * as React from 'react';
@@ -259,6 +260,7 @@ type WidgetDropIndicator = {
 };
 
 type SessionSetupSnapshot = {
+  projectId: string | null;
   cards: CardData[];
   stacks: StackData[];
   workflow: SortWorkflowData;
@@ -631,7 +633,7 @@ export default function App() {
     [activeProjectId, projects]
   );
   const guidedStudy = sortConfig.type === 'qsort' ? activeProject?.study : undefined;
-  React.useEffect(() => setShowStudyWorkspace(false), [activeProjectId]);
+
   const selectedCards = React.useMemo(() => {
     if (selectedCardIds.length === 0) return [] as CardData[];
     const byId = new Map(cards.map((card) => [card.id, card]));
@@ -656,9 +658,17 @@ export default function App() {
   const cardHeight = React.useMemo(() => fixedCardHeightFromWidth(cardWidth), [cardWidth]);
   const boardId: BoardId | null = activeProjectId;
   const activeProjectIdRef = React.useRef<string | null>(activeProjectId);
+  const sessionSetupSnapshotRef = React.useRef<SessionSetupSnapshot | null>(null);
+  const editableCopyRef = React.useRef<string | null>(null);
   const activateProject = React.useCallback((projectId: string | null) => {
     if (activeProjectIdRef.current === projectId) return;
     activeProjectIdRef.current = projectId;
+    sessionSetupSnapshotRef.current = null;
+    setPreviewCard(null);
+    setShowStudySetup(false);
+    setShowStudyWorkspace(!!projectId && editableCopyRef.current === projectId);
+    editableCopyRef.current = null;
+    setMode('setup');
     setIsProjectHydrated(false);
     setActiveProjectId(projectId);
   }, []);
@@ -810,6 +820,13 @@ export default function App() {
   const [replayView, setReplayView] = React.useState<ReplayViewState | null>(null);
   const replayViewRef = React.useRef<ReplayViewState | null>(null);
   const [sessions, setSessions] = React.useState<SessionItem[]>([]);
+  const studyRounds = React.useMemo(() => guidedStudy ? studyRecordings(guidedStudy, sessions) : [], [guidedStudy, sessions]);
+  const materialLocked = studyRounds.some(Boolean);
+  const materialLockedRef = React.useRef(false);
+  materialLockedRef.current = materialLocked;
+  const materialIssue = mode === 'setup' && isProjectHydrated && materialLocked
+    ? studyMaterialIssue(cards, studyRounds) : '';
+  const recordingId = recordingSession ? sessionKey(recordingSession) : undefined;
   const discardedSessionIdsRef = React.useRef<Set<string>>(new Set());
   const [isRecording, setIsRecording] = React.useState(false);
   const [isReplaying, setIsReplaying] = React.useState(false);
@@ -845,7 +862,6 @@ export default function App() {
   const widgetDragRef = React.useRef<WidgetDragState | null>(null);
   const widgetResizeRef = React.useRef<WidgetResizeState | null>(null);
   const widgetInteractionCleanupRef = React.useRef<(() => void) | null>(null);
-  const sessionSetupSnapshotRef = React.useRef<SessionSetupSnapshot | null>(null);
   const [stackDropPreview, setStackDropPreview] = React.useState<{ x: number; y: number; w: number; h: number; label: string } | null>(null);
   React.useEffect(() => {
     const clear = () => setStackDropPreview(null);
@@ -1074,7 +1090,7 @@ export default function App() {
       cardW: cardWidth,
       cardH: cardHeight,
       cardLayoutMode,
-      activeSessionId: recordingSession?.createdAt,
+      activeSessionId: recordingId,
       stacks: toPersistedStacks(stacks),
       workflow: toPersistedWorkflow(workflow),
       activeStageId: activeStageId || undefined,
@@ -1089,7 +1105,7 @@ export default function App() {
     cards,
     isProjectHydrated,
     mode,
-    recordingSession?.createdAt,
+    recordingId,
     sortConfig,
     stacks,
     workflow,
@@ -1113,7 +1129,7 @@ export default function App() {
     cardWidth,
     cardHeight,
     cardLayoutMode,
-    recordingSessionId: recordingSession?.createdAt,
+    recordingSessionId: recordingId,
   });
   const immediateCardSaveRef = React.useRef<{
     cards: CardData[];
@@ -1128,7 +1144,7 @@ export default function App() {
     cardWidth,
     cardHeight,
     cardLayoutMode,
-    recordingSessionId: recordingSession?.createdAt,
+    recordingSessionId: recordingId,
   };
 
   const buildImmediateBoardSnapshot = React.useCallback((): PersistedBoardV1 | null => {
@@ -1213,8 +1229,13 @@ export default function App() {
     [boardId, persistCurrentBoardSnapshot]
   );
 
+  const finishInFlightRef = React.useRef(false);
   const persistSessionSnapshot = React.useCallback(
     (snapshot: PersistedSessionV1, label: string, immediate = false) => {
+      // A late autosave or pagehide must never supersede the queued finish.
+      if (finishInFlightRef.current && !snapshot.recording.completedAt && !snapshot.recording.studyRound?.completedAt) {
+        return Promise.resolve(true);
+      }
       const revision = sessionSaveRevisionRef.current + 1;
       sessionSaveRevisionRef.current = revision;
       latestSessionSaveRevisionRef.current.set(snapshot.id, revision);
@@ -1233,7 +1254,6 @@ export default function App() {
           completedSessionSaveRevisionRef.current.set(snapshot.id, Math.max(completedRevision, revision));
           acknowledgeCameraTrack(authoritative.boardId, authoritative.recording);
           clearStudyJournal(authoritative.boardId, authoritative.recording);
-          await persistTouchProject(authoritative.boardId, authoritative.updatedAt);
           if (discardedSessionIdsRef.current.has(snapshot.id)) return;
           if (latestSessionSaveRevisionRef.current.get(snapshot.id) !== revision) return;
           if (activeProjectIdRef.current !== snapshot.boardId) return;
@@ -1258,13 +1278,13 @@ export default function App() {
     async (label: string) => {
       if (mode !== 'sort' || !isRecording) return true;
       if (!boardId || !isProjectHydrated || !recordingSession) return true;
-      if (discardedSessionIdsRef.current.has(recordingSession.createdAt)) return true;
+      if (discardedSessionIdsRef.current.has(sessionKey(recordingSession))) return true;
 
       const updatedAt = Date.now();
       const sanitized = sanitizeRecording(recordingSession);
       return persistSessionSnapshot({
         version: 1,
-        id: recordingSession.createdAt,
+        id: sessionKey(recordingSession),
         boardId,
         updatedAt,
         recording: sanitized,
@@ -1278,10 +1298,10 @@ export default function App() {
       cancelPendingCameraSave();
       if (mode !== 'sort' || !isRecording) return true;
       if (!boardId || !isProjectHydrated || !recordingSession) return true;
-      if (discardedSessionIdsRef.current.has(recordingSession.createdAt)) return true;
+      if (discardedSessionIdsRef.current.has(sessionKey(recordingSession))) return true;
       return persistSessionSnapshot({
         version: 1,
-        id: recordingSession.createdAt,
+        id: sessionKey(recordingSession),
         boardId,
         updatedAt: Date.now(),
         recording: sanitizeRecording(recordingSession),
@@ -1511,7 +1531,7 @@ export default function App() {
       const hydratedCards = await hydrateCardsFromPersisted(
         snapshot.cards.map((c) => ({ ...c, src: undefined }))
       );
-      if (activeProjectIdRef.current !== projectId) return;
+      if (activeProjectIdRef.current !== projectId || materialLockedRef.current || modeRef.current !== 'setup') return;
       const runtimeState = resolveRuntimeWorkflowState(
         snapshot.sortConfig,
         snapshot.workflow,
@@ -1636,7 +1656,7 @@ export default function App() {
 
       const studyTail = readStudyJournal(boardId);
       if (studyTail) {
-        const saved = persistedSessions.find(s => s.id === studyTail.createdAt);
+        const saved = persistedSessions.find(s => s.id === sessionKey(studyTail));
         if (saved && !saved.recording.studyRound?.completedAt && studyTail.segments.length >= saved.recording.segments.length) {
           const recovered = { ...saved, recording: studyTail, updatedAt: Date.now() };
           if (await runSafePersistence('recover study progress', () => persistPutSession(recovered))) {
@@ -1646,6 +1666,10 @@ export default function App() {
         } else if (saved?.recording.studyRound?.completedAt) clearStudyJournal(boardId);
       }
       for (const session of persistedSessions) {
+        if (session.recording.completedAt || session.recording.studyRound?.completedAt) {
+          discardCameraJournal(boardId, session.id);
+          continue;
+        }
         const recovered = recoverCameraTrack(boardId, session.recording);
         if (recovered !== session.recording) {
           session.recording = recovered;
@@ -1656,7 +1680,8 @@ export default function App() {
       }
 
       const pendingEdit = readPendingCardMetaEdit(boardId);
-      const pendingCardIndex = pendingEdit && persisted
+      const locked = activeProject?.study && studyRecordings(activeProject.study, persistedSessions).some(Boolean);
+      const pendingCardIndex = pendingEdit && persisted && !locked
         ? persisted.cards.findIndex((card) => card.id === pendingEdit.edit.cardId)
         : -1;
       if (pendingEdit && persisted && pendingCardIndex >= 0 && pendingEdit.edit.updatedAt >= persisted.updatedAt) {
@@ -1868,7 +1893,7 @@ export default function App() {
   const cardMetaEditRef = React.useRef<{ key: string; snapshotCaptured: boolean } | null>(null);
   const handleBeginSelectedCardMetaEdit = React.useCallback(() => {
     const projectId = activeProjectIdRef.current;
-    if (modeRef.current !== 'setup' || !projectId || selectedCards.length !== 1) return;
+    if (modeRef.current !== 'setup' || materialLockedRef.current || !projectId || selectedCards.length !== 1) return;
     cardMetaEditRef.current = {
       key: `${projectId}\u0000${selectedCards[0].id}`,
       snapshotCaptured: false,
@@ -1881,7 +1906,7 @@ export default function App() {
   const handleUpdateSelectedCardMeta = React.useCallback(
     (patch: Partial<CardMetadataV1>) => {
       const projectId = activeProjectIdRef.current;
-      if (modeRef.current !== 'setup' || !projectId || selectedCards.length !== 1) return;
+      if (modeRef.current !== 'setup' || materialLockedRef.current || !projectId || selectedCards.length !== 1) return;
       const selectedId = selectedCards[0].id;
       const currentCards = cardsRef.current;
       const idx = currentCards.findIndex((card) => card.id === selectedId);
@@ -1961,6 +1986,7 @@ export default function App() {
       const session: RecordingSession = {
         version: 5,
         createdAt,
+        sessionId: createdAt + ':' + nanoid(),
         cardW: cardWidth,
         cardH: cardHeight,
         boardW: viewport.width,
@@ -1976,7 +2002,7 @@ export default function App() {
         stackTrack: [stackFrame(startCards, startStacks, 0)],
       };
       const sessionItem: SessionItem = {
-        id: createdAt,
+        id: sessionKey(session),
         updatedAt: Date.now(),
         recording: {
           ...session,
@@ -1994,6 +2020,7 @@ export default function App() {
 
     if (mode === 'setup') {
       sessionSetupSnapshotRef.current = {
+        projectId: activeProjectId,
         cards: cards.map(card => ({ ...card })),
         stacks: stacks.map(stack => ({ ...stack })),
         workflow: toPersistedWorkflow(workflow),
@@ -2043,7 +2070,7 @@ export default function App() {
     recordingRef.current.activeSeg = null;
 
     setRecordingSession(session);
-    setSessions((prev) => [sessionItem, ...prev.filter((s) => s.id !== session.createdAt)]);
+    setSessions((prev) => [sessionItem, ...prev.filter((s) => s.id !== sessionKey(session))]);
     setIsRecording(true);
     setSelectedCardIds([]);
     setSelectedStackId(null);
@@ -2051,6 +2078,7 @@ export default function App() {
     setIsDetailsDrawerOpen(false);
     setMode('sort');
   }, [
+    activeProjectId,
     activeStageId,
     cards,
     commitBoardState,
@@ -2104,22 +2132,22 @@ export default function App() {
       return;
     }
 
-    discardedSessionIdsRef.current.add(current.createdAt);
-    if (boardId) discardCameraJournal(boardId, current.createdAt);
+    discardedSessionIdsRef.current.add(sessionKey(current));
+    if (boardId) discardCameraJournal(boardId, sessionKey(current));
     isRecordingRef.current = false;
 
     setIsRecording(false);
     recordingRef.current.activeSeg = null;
     stopSampler();
     stopReplayImmediate();
-    setSessions((prev) => prev.filter((s) => s.id !== current.createdAt));
+    setSessions((prev) => prev.filter((s) => s.id !== sessionKey(current)));
     setRecordingSession(null);
 
     try {
       await sessionSaveInFlightRef.current;
-      await persistDeleteSession(current.createdAt);
+      await persistDeleteSession(sessionKey(current));
     } catch (err) {
-      console.error('[sorting] failed to delete discarded session', { sessionId: current.createdAt, err });
+      console.error('[sorting] failed to delete discarded session', { sessionId: sessionKey(current), err });
     }
   }, [boardId, cancelPendingCameraSave, recordingSession, stopReplayImmediate, stopSampler]);
 
@@ -2130,7 +2158,7 @@ export default function App() {
       setIsProjectBusy(true);
       await discardInProgressSortingSession();
       await fullscreen.exit(appFullscreenRef.current);
-      if (sessionSetupSnapshotRef.current) {
+      if (sessionSetupSnapshotRef.current && sessionSetupSnapshotRef.current.projectId === activeProjectIdRef.current) {
         commitBoardState(
           sessionSetupSnapshotRef.current.cards.map((card) => ({ ...card })),
           sessionSetupSnapshotRef.current.stacks.map((stack) => ({ ...stack }))
@@ -2220,7 +2248,6 @@ export default function App() {
     return () => window.removeEventListener('resize', onWindowResize);
   }, [appendCameraKeyframe]);
 
-  const finishInFlightRef = React.useRef(false);
   const endSorting = React.useCallback(async () => {
     if (finishInFlightRef.current) return;
     finishInFlightRef.current = true;
@@ -2231,7 +2258,7 @@ export default function App() {
           ...recordingSession.studyRound, completedAt: new Date().toISOString(),
         } };
         cancelPendingCameraSave();
-        if (!(await persistSessionSnapshot({ version: 1, id: completed.createdAt, boardId,
+        if (!(await persistSessionSnapshot({ version: 1, id: sessionKey(completed), boardId,
           updatedAt: Date.now(), recording: completed }, 'save completed study round'))) {
           setProjectStatus('Could not save this round. Keep this tab open and try Finish round again.');
           return;
@@ -2242,7 +2269,7 @@ export default function App() {
         stopSampler();
         stopReplayImmediate();
         setRecordingSession(completed);
-        if (sessionSetupSnapshotRef.current) {
+        if (sessionSetupSnapshotRef.current && sessionSetupSnapshotRef.current.projectId === activeProjectIdRef.current) {
           const setup = sessionSetupSnapshotRef.current;
           commitBoardState(setup.cards.map(c => ({ ...c })), []);
           setWorkflow(setup.workflow);
@@ -2253,7 +2280,11 @@ export default function App() {
         setProjectStatus('Round saved in this browser.');
         return;
       }
-      if (!(await flushCurrentRecordingSession('save finished recording'))) {
+      cancelPendingCameraSave();
+      if (!boardId || !recordingSession) return;
+      const finished = { ...recordingSession, completedAt: new Date().toISOString() };
+      if (!(await persistSessionSnapshot({ version: 1, id: sessionKey(finished), boardId,
+        updatedAt: Date.now(), recording: sanitizeRecording(finished) }, 'save finished recording'))) {
         setProjectStatus('Could not save the recording. Please try finishing again.');
         return;
       }
@@ -2267,19 +2298,21 @@ export default function App() {
       setSelectedWidgetId(null);
       setActiveWidgetDropIndicator(null);
       await fullscreen.exit(appFullscreenRef.current);
-      if (recordingSession) showReplaySession(recordingSession);
+      setRecordingSession(finished);
+      showReplaySession(finished);
       setProjectStatus('Saved in this browser.');
       setMode('end');
     } finally {
       finishInFlightRef.current = false;
       setIsProjectBusy(false);
     }
-  }, [guidedStudy, boardId, cancelPendingCameraSave, persistSessionSnapshot, commitBoardState, stopReplayImmediate, flushCurrentRecordingSession, fullscreen.exit, recordingSession, showReplaySession, stopReplay, stopSampler]);
+  }, [guidedStudy, boardId, cancelPendingCameraSave, persistSessionSnapshot, commitBoardState, stopReplayImmediate, fullscreen.exit, recordingSession, showReplaySession, stopReplay, stopSampler]);
 
   const returnToSetupFromReplay = React.useCallback(() => {
     stopReplayImmediate();
     const snapshot = sessionSetupSnapshotRef.current;
-    if (snapshot) {
+    sessionSetupSnapshotRef.current = null;
+    if (snapshot && snapshot.projectId === activeProjectIdRef.current) {
       commitBoardState(snapshot.cards.map(card => ({ ...card })), snapshot.stacks.map(stack => ({ ...stack })));
       setWorkflow(toPersistedWorkflow(snapshot.workflow));
       setActiveStageId(snapshot.activeStageId);
@@ -2351,7 +2384,7 @@ export default function App() {
       const s = sessions.find((x) => x.id === sessionId);
       if (!s) return;
 
-      const rec = recordingSession?.createdAt === sessionId ? recordingSession : s.recording;
+      const rec = s.recording;
       const requestId = replaySelectionRequestRef.current + 1;
       replaySelectionRequestRef.current = requestId;
       showReplaySession(rec);
@@ -2362,14 +2395,14 @@ export default function App() {
       if (replaySelectionRequestRef.current !== requestId) return;
 
       const currentView = replayViewRef.current;
-      if (currentView?.recording.createdAt !== rec.createdAt) return;
+      if (!currentView || sessionKey(currentView.recording) !== sessionKey(rec)) return;
       const hydratedRecording = { ...rec, cardsAtStart };
       const nextView = { recording: hydratedRecording, index: buildReplayIndex(hydratedRecording) };
       replayViewRef.current = nextView;
       replayRef.current.index = nextView.index;
       setReplayView(nextView);
     },
-    [hydrateCardsFromPersisted, recordingSession, sessions, showReplaySession]
+    [hydrateCardsFromPersisted, sessions, showReplaySession]
   );
 
   const openRecordings = React.useCallback(async () => {
@@ -2378,6 +2411,7 @@ export default function App() {
     try {
       if (!(await flushCurrentBoardSnapshot('save setup before recordings', activeProjectId))) return;
       sessionSetupSnapshotRef.current = {
+        projectId: activeProjectId,
         cards: cards.map(card => ({ ...card })), stacks: stacks.map(stack => ({ ...stack })),
         workflow: toPersistedWorkflow(workflow), activeStageId,
       };
@@ -2389,7 +2423,7 @@ export default function App() {
   }, [activeProjectId, activeStageId, cards, flushCurrentBoardSnapshot, isProjectBusy, mode, selectSession, sessions, stacks, stopReplayImmediate, workflow]);
 
   const addTextCard = React.useCallback(async () => {
-    if (mode !== 'setup' || !activeProjectId) return;
+    if (mode !== 'setup' || !activeProjectId || materialLockedRef.current) return;
     pushSetupUndoSnapshotIfNeeded(activeProjectId);
     zTop.current += 1;
     setSelectedStackId(null);
@@ -2431,7 +2465,7 @@ export default function App() {
   }, [activeProjectId, buildImmediateBoardSnapshot, persistBoardSnapshot, commitBoardState, mode, pushSetupUndoSnapshotIfNeeded, reflowCardsForStage, sortConfig.type]);
 
   const addLocalMedia = React.useCallback((files: File[]) => {
-    if (modeRef.current !== 'setup') return;
+    if (modeRef.current !== 'setup' || materialLockedRef.current) return;
     const targetProjectId = activeProjectIdRef.current;
     if (!targetProjectId) return;
     const mediaFiles = files
@@ -2492,7 +2526,7 @@ export default function App() {
           ...planned.flatMap((item) => [item.assetId, item.posterAssetId].filter((value): value is string => !!value))
         );
 
-        if (modeRef.current !== 'setup' || activeProjectIdRef.current !== targetProjectId) {
+        if (modeRef.current !== 'setup' || materialLockedRef.current || activeProjectIdRef.current !== targetProjectId) {
           await runSafePersistence('media ingest rollback', async () => {
             await Promise.all(persistedAssetIds.map((assetId) => persistDeleteAsset(assetId)));
           });
@@ -2568,7 +2602,7 @@ export default function App() {
   }, [commitBoardState, pushSetupUndoSnapshotIfNeeded, reflowCardsForStage, runSafePersistence, sortConfig.type]);
 
   const deleteCards = React.useCallback((ids: string[]) => {
-    if (mode !== 'setup' || !activeProjectId) return;
+    if (mode !== 'setup' || !activeProjectId || materialLockedRef.current) return;
     const idSet = new Set(ids);
     if (idSet.size === 0) return;
     if (!cards.some((c) => idSet.has(c.id))) return;
@@ -2886,10 +2920,9 @@ export default function App() {
     void importProjectArchive(file).catch(() => { /* The project status contains the error. */ });
   }, [importProjectArchive]);
 
-  const studyRounds = guidedStudy ? studyRecordings(guidedStudy, sessions) : [];
   const studyActionRef = React.useRef(false);
   const startStudyRound = async (roundIndex: number) => {
-    if (!guidedStudy || !boardId || studyActionRef.current || isProjectBusy) return;
+    if (!guidedStudy || !boardId || materialIssue || studyActionRef.current || isProjectBusy) return;
     studyActionRef.current = true;
     setIsProjectBusy(true);
     try {
@@ -2925,18 +2958,18 @@ export default function App() {
         if (!snapshot) throw new Error('The study has not finished loading.');
         await persistStudyRoundStart({ ...snapshot, cards: toPersistedCards(nextCards), stacks: [],
           workflow: toPersistedWorkflow(nextWorkflow), activeStageId: stageId,
-          activeSessionId: session.createdAt, updatedAt: Date.now() }, sanitizeRecording(session));
+          activeSessionId: sessionKey(session), updatedAt: Date.now() }, sanitizeRecording(session));
       }
       stopReplayImmediate();
       stopSampler();
-      sessionSetupSnapshotRef.current = { cards: session.cardsAtStart.map(c => ({ ...c })), stacks: [],
+      sessionSetupSnapshotRef.current = { projectId: boardId, cards: session.cardsAtStart.map(c => ({ ...c })), stacks: [],
         workflow: nextWorkflow, activeStageId: stageId };
       commitBoardState(nextCards, []);
       setWorkflow(nextWorkflow);
       setActiveStageId(stageId);
       setRecordingSession(session);
-      setSessions(previous => [{ id: session.createdAt, updatedAt: Date.now(), recording: sanitizeRecording(session) },
-        ...previous.filter(s => s.id !== session.createdAt)]);
+      setSessions(previous => [{ id: sessionKey(session), updatedAt: Date.now(), recording: sanitizeRecording(session) },
+        ...previous.filter(s => s.id !== sessionKey(session))]);
       recordingRef.current.startPerf = performance.now() - offset;
       recordingRef.current.lastSampleMs = -1;
       recordingRef.current.activeSeg = null;
@@ -2965,7 +2998,7 @@ export default function App() {
       isRecordingRef.current = false;
       setIsRecording(false);
       stopSampler();
-      if (sessionSetupSnapshotRef.current) {
+      if (sessionSetupSnapshotRef.current && sessionSetupSnapshotRef.current.projectId === activeProjectIdRef.current) {
         const setup = sessionSetupSnapshotRef.current;
         commitBoardState(setup.cards.map(c => ({ ...c })), []);
         setWorkflow(setup.workflow);
@@ -2979,7 +3012,10 @@ export default function App() {
   const openStudyReplay = async (recording: RecordingSession) => {
     if (isProjectBusy) return;
     setIsProjectBusy(true);
-    try { await selectSession(recording.createdAt); setMode('end'); }
+    // Study replay starts from an already restored board. There is no live
+    // sorting pose to undo when returning to the study.
+    sessionSetupSnapshotRef.current = null;
+    try { await selectSession(sessionKey(recording)); setMode('end'); }
     catch { setProjectStatus('Could not open the replay. Please try again.'); }
     finally { setIsProjectBusy(false); }
   };
@@ -3011,7 +3047,7 @@ export default function App() {
       setProjectStatus('Q-Sort design saved.');
     } finally { setIsProjectBusy(false); }
   };
-  const newStudyParticipant = async () => {
+  const newStudyParticipant = async (editableCopy = false) => {
     if (!activeProject?.study || !boardId || isProjectBusy) return;
     setIsProjectBusy(true);
     try {
@@ -3020,14 +3056,15 @@ export default function App() {
       if (!snapshot) throw new Error('The study has not finished loading.');
       const id = nanoid();
       const now = Date.now();
-      const project = { ...activeProject, id, name: `${activeProject.study.title} · ${new Date(now).toLocaleString('en-GB')}`,
+      const project = { ...activeProject, id, name: editableCopy ? activeProject.name + ' (copy)' : `${activeProject.study.title} / ${new Date(now).toLocaleString('en-GB')}`,
         createdAt: now, updatedAt: now };
       const prepared = prepareStudyRound(project.study!, cardsRef.current, 1200, 800);
       await persistCreateStudyParticipant(project, { ...snapshot, id, updatedAt: now, activeSessionId: undefined,
         cards: toPersistedCards(prepared.cards), stacks: [], workflow: prepared.workflow, activeStageId: prepared.activeStageId });
       await refreshProjects();
+      if (editableCopy) editableCopyRef.current = id;
       activateProject(id);
-      setProjectStatus('Ready for a new participant.');
+      setProjectStatus(editableCopy ? 'Editable copy created without recordings.' : 'Ready for a new participant.');
       setMode('setup');
     } catch (error) { setProjectStatus(`Could not prepare a new participant: ${String(error)}`); }
     finally { setIsProjectBusy(false); }
@@ -3083,7 +3120,7 @@ export default function App() {
       cancelPendingCameraSave();
       return;
     }
-    const sessionId = recordingSession.createdAt;
+    const sessionId = sessionKey(recordingSession);
     if (discardedSessionIdsRef.current.has(sessionId)) return;
     const cameraOnly = previous && previous.cameraTrack !== recordingSession.cameraTrack &&
       (Object.keys(recordingSession) as Array<keyof RecordingSession>).every(key =>
@@ -4684,7 +4721,7 @@ export default function App() {
 
   // Setup-mode file picker
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const projectInteractionDisabled = isProjectBusy || isRecording || isReplaying;
+  const projectInteractionDisabled = isProjectBusy || isRecording || isReplaying || (!!activeProjectId && !isProjectHydrated);
   const sortMoveCount = recordingSession?.segments.length ?? 0;
   const sortCameraChangeCount = countRecordedViewChanges(recordingSession?.cameraTrack);
   const replayRecording = replayView?.recording || null;
@@ -4848,7 +4885,7 @@ export default function App() {
     return [...lifted];
   }, [replayIndex, replayTimeMs]);
   const ignoreReplayInteraction = React.useCallback(() => undefined, []);
-  const canUndoSetup = mode === 'setup' && !projectInteractionDisabled && !!activeProjectId && setupUndoPast.length > 0;
+  const canUndoSetup = mode === 'setup' && !materialLocked && (!guidedStudy || showStudyWorkspace) && !projectInteractionDisabled && !!activeProjectId && setupUndoPast.length > 0;
   const canAdjustCardSize =
     mode === 'setup' &&
     !projectInteractionDisabled &&
@@ -5122,7 +5159,7 @@ export default function App() {
     }
     return closedCategoryWidgets.reduce((sum, widget) => sum + (widget.capacity || 0), 0);
   }, [closedCategoryWidgets, sortConfig.type]);
-  const sortingSetupIssue =
+  const sortingSetupIssue = materialIssue || (
     cards.length === 0
       ? 'Add at least one card to begin.'
       : !workflowConfiguredForSorting
@@ -5133,7 +5170,7 @@ export default function App() {
           ? `The distribution has ${countLabel(qSortSetupCapacity, 'place')} for ${countLabel(cards.length, 'card')}. Open the Q-Sort design editor and fit the distribution.`
           : closedSetupCapacity != null && closedSetupCapacity < cards.length
             ? `The categories have ${countLabel(closedSetupCapacity, 'place')} for ${countLabel(cards.length, 'card')}. Increase a capacity before starting.`
-            : null;
+            : null);
   const canStartSorting =
     !!activeProjectId &&
     isProjectHydrated &&
@@ -5279,7 +5316,9 @@ export default function App() {
     </main>
   </div></div>;
 
-  if (guidedStudy && !showStudyWorkspace && mode === 'setup' && isProjectHydrated) return <div className="app app--study" ref={appFullscreenRef}>
+  if (activeProjectId && !isProjectHydrated) return <main className="studyPage" role="status">Loading project…</main>;
+
+  if (guidedStudy && !materialIssue && !showStudyWorkspace && mode === 'setup' && isProjectHydrated) return <div className="app app--study" ref={appFullscreenRef}>
     <StudyScreens study={guidedStudy} recordings={studyRounds} cards={cards} busy={isProjectBusy} status={projectStatus}
       onStart={index => void startStudyRound(index)} onReplay={recording => void openStudyReplay(recording)}
       onExport={() => void handleExportProject()} onNew={() => void newStudyParticipant()}
@@ -5325,7 +5364,7 @@ export default function App() {
           <button type="button" className={mode === 'end' ? 'isActive' : ''} aria-label={`Recordings (${sessions.length})`} aria-current={mode === 'end' ? 'page' : undefined} disabled={projectInteractionDisabled} onClick={() => { if (mode === 'setup') void openRecordings(); }}><History />Recordings<span className="navCount">{sessions.length}</span></button>
         </nav>
         <div className="appHeader__tools">
-          {guidedStudy ? <button className="btn btn--ghost" onClick={() => setShowStudyWorkspace(false)}>Participant view</button> : null}
+          {guidedStudy && !materialIssue ? <button className="btn btn--ghost" onClick={() => setShowStudyWorkspace(false)}>Participant view</button> : null}
           {activeProject?.instructions ? <details className="projectInstructions"><summary aria-label="Instructions" title="Instructions"><BookOpen /><span className="toolbarLabel">Instructions</span></summary><p>{activeProject.instructions}</p></details> : null}
           <button className="btn btn--ghost btn--tiny" type="button" aria-label="Controls" title="Controls" onClick={() => setShowControls(true)}><HelpCircle /><span className="toolbarLabel">Controls</span></button>
           {mode === 'setup' ? <>
@@ -5349,6 +5388,12 @@ export default function App() {
             <div className="panel__section">
               <div className="sectionTitle">Cards<span className="sectionCount">{cards.length}</span></div>
 
+              {materialLocked ? <>
+                <strong>Study cards are locked.</strong>
+                <p className="hint">To change these cards, create a copy without recordings.</p>
+                <button className="btn btn--ghost" disabled={projectInteractionDisabled || !!materialIssue}
+                  onClick={() => void newStudyParticipant(true)}>Create editable copy</button>
+              </> : <>
               <div
                 className="dropzone"
                 onDragOver={(e) => {
@@ -5399,6 +5444,7 @@ export default function App() {
                   <Type />Text card
                 </button>
               </div>
+              </>}
             </div>
 
             <div className="panel__section">
@@ -5408,6 +5454,7 @@ export default function App() {
                   type="button"
                   className={`segmented__btn ${sortConfig.type === 'open' ? 'isActive' : ''}`}
                   aria-pressed={sortConfig.type === 'open'}
+                  disabled={materialLocked}
                   onClick={() => setSortType('open')}
                 >
                   Open sort
@@ -5416,6 +5463,7 @@ export default function App() {
                   type="button"
                   className={`segmented__btn ${sortConfig.type === 'closed' ? 'isActive' : ''}`}
                   aria-pressed={sortConfig.type === 'closed'}
+                  disabled={materialLocked}
                   onClick={() => setSortType('closed')}
                 >
                   Closed sort
@@ -5424,6 +5472,7 @@ export default function App() {
                   type="button"
                   className={`segmented__btn ${sortConfig.type === 'qsort' ? 'isActive' : ''}`}
                   aria-pressed={sortConfig.type === 'qsort'}
+                  disabled={materialLocked}
                   onClick={() => setSortType('qsort')}
                 >
                   Q-Sort
@@ -5600,7 +5649,7 @@ export default function App() {
             <div className="panel__footer"><span className="saveStatus" data-testid="project-status" role="status">{!projectStatus || /saved|imported|exported|renamed|created|deleted/i.test(projectStatus) ? <Check /> : /failed|could not|cannot/i.test(projectStatus) ? <CircleAlert /> : null}{projectStatus || 'Saved in this browser'}</span></div>
           </aside>
 
-          <main className="main" {...(isProjectBusy ? { inert: '' } : {})}>
+          <main className="main" {...(projectInteractionDisabled || materialLocked ? { inert: '' } : {})}>
             <Board
               key={`${activeProjectId}:setup`}
               mode={mode}
@@ -5707,7 +5756,7 @@ export default function App() {
 
           <main className="main" {...(isProjectBusy ? { inert: '' } : {})}>
             <Board
-              key={`${activeProjectId}:sort:${recordingSession?.createdAt}`}
+              key={`${activeProjectId}:sort:${recordingId}`}
               mode={mode}
               studyPrompt={guidedStudy && recordingSession?.studyRound ? { text: recordingSession.studyRound.prompt, language: (recordingSession.studyRound.design || guidedStudy).taskLanguage || 'en', scale: studyCopy(recordingSession.studyRound.design || guidedStudy).scale } : undefined}
               sortConfig={sortConfig}
@@ -5939,12 +5988,12 @@ export default function App() {
                     <button
                       key={s.id}
                       type="button"
-                      className={`btn btn--ghost btn--tiny ${replayRecording?.createdAt === s.id ? 'isActive' : ''}`}
-                      aria-pressed={replayRecording?.createdAt === s.id}
+                      className={`btn btn--ghost btn--tiny ${!!replayRecording && sessionKey(replayRecording) === s.id ? 'isActive' : ''}`}
+                      aria-pressed={!!replayRecording && sessionKey(replayRecording) === s.id}
                       onClick={() => void selectSession(s.id)}
-                      title={s.id}
+                      title={s.recording.createdAt}
                     >
-                      <span className="replaySession__date">{s.recording.studyRound?.title || new Date(s.id).toLocaleString('en-GB')}</span>
+                      <span className="replaySession__date">{s.recording.studyRound?.title || new Date(s.recording.createdAt).toLocaleString('en-GB')}</span>
                       <span className="replaySession__meta">
                         {getTemplateLabel(s.recording.sortConfig.type)} · {countLabel(s.recording.segments.length, 'action')}
                         {countRecordedViewChanges(s.recording.cameraTrack) > 0

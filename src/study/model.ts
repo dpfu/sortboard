@@ -1,5 +1,6 @@
 import { buildReplayIndex, replayCardsAt } from '../replayIndex';
 import { createQSortWorkflow, WIDGET_ZONE_CONTENT } from '../workflow';
+import { sessionKey } from '../types';
 import type { CardData, RecordingSession } from '../types';
 
 export interface StudyDefinition {
@@ -64,10 +65,43 @@ export function normalizeStudyRound(value: unknown): StudyRoundRecording | undef
     ...(v.design ? { design: normalizeStudy(v.design) } : {}) };
 }
 
+// Legacy projects can contain multiple attempts at the same task. Never let
+// an unfinished attempt hide a result, or let IndexedDB row order pick a winner.
 export function studyRecordings(study: StudyDefinition, sessions: Array<{ recording: RecordingSession }>) {
-  return study.rounds.map(round => sessions.map(s => s.recording)
-    .filter(r => r.studyRound?.id === round.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]);
+  const selected = new Map<string, RecordingSession>();
+  const time = (iso?: string) => iso ? Date.parse(iso) || 0 : 0;
+  function compare(a: RecordingSession, b: RecordingSession) {
+    const endA = a.studyRound?.completedAt, endB = b.studyRound?.completedAt;
+    return Number(!!endA) - Number(!!endB) || time(endA) - time(endB) ||
+      time(a.createdAt) - time(b.createdAt) || (sessionKey(a) > sessionKey(b) ? 1 : -1);
+  }
+  for (const { recording } of sessions) {
+    const id = recording.studyRound?.id;
+    if (!id) continue;
+    const current = selected.get(id);
+    if (!current || compare(recording, current) > 0) selected.set(id, recording);
+  }
+  return study.rounds.map(round => selected.get(round.id));
+}
+
+// Layout, shuffle order and runtime blob URLs vary between rounds.
+export function sameStudyMaterial(a: CardData[], b: CardData[]) {
+  if (a.length !== b.length) return false;
+  const byId = new Map(a.map(c => [c.id, c]));
+  if (byId.size !== a.length) return false;
+  return b.every(c => {
+    const original = byId.get(c.id);
+    byId.delete(c.id);
+    return original && original.kind === c.kind && original.assetId === c.assetId &&
+      original.posterAssetId === c.posterAssetId && original.meta.name === c.meta.name &&
+      original.meta.frontText === c.meta.frontText && original.meta.color === c.meta.color;
+  });
+}
+
+export function studyMaterialIssue(cards: CardData[], rounds: Array<RecordingSession | undefined>) {
+  return rounds.some(r => r && !sameStudyMaterial(cards, r.cardsAtStart))
+    ? 'Study material differs between recordings or from the board. Review individual recordings in Workspace. Combined results are unavailable.'
+    : '';
 }
 
 export function prepareStudyRound(study: StudyDefinition, cards: CardData[], width: number, height: number,
@@ -123,9 +157,15 @@ export function studyScores(study: StudyDefinition, recording: RecordingSession)
 }
 
 export function studyResultsCsv(study: StudyDefinition, recordings: RecordingSession[]) {
-  const completed = study.rounds.map(round => recordings.find(r => r.studyRound?.id === round.id && r.studyRound.completedAt));
+  const selected = studyRecordings(study, recordings.map(recording => ({ recording })));
+  const completed = selected.map(r => r?.studyRound?.completedAt ? r : undefined);
   const scores = completed.map(r => r ? studyScores(study, r) : new Map<string, number>());
   const cards = completed.find(Boolean)?.cardsAtStart || [];
+  const issue = studyMaterialIssue(cards, completed);
+  if (issue) throw new Error(issue);
+  if (completed.some((r, i) => r && cards.some(card => !scores[i].has(card.id)))) {
+    throw new Error('A completed round is missing placements. Review its recording before exporting results.');
+  }
   const quote = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   return [['image_id', 'image_number', ...study.rounds.map(r => r.title)],
     ...[...cards].sort((a, b) => a.meta.name.localeCompare(b.meta.name)).map(c =>
@@ -150,7 +190,7 @@ export function readStudyJournal(projectId: string): RecordingSession | null {
 export function clearStudyJournal(projectId: string, saved?: RecordingSession) {
   try {
     const pending = readStudyJournal(projectId);
-    if (!saved || (pending?.createdAt === saved.createdAt && JSON.stringify(pending) === JSON.stringify({ ...saved,
+    if (!saved || (pending && sessionKey(pending) === sessionKey(saved) && JSON.stringify(pending) === JSON.stringify({ ...saved,
       cardsAtStart: saved.cardsAtStart.map(c => ({ ...c, src: undefined, posterSrc: undefined })) }))) sessionStorage.removeItem(journalKey(projectId));
   } catch { /* Storage may be unavailable. */ }
 }

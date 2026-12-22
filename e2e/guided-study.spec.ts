@@ -527,3 +527,90 @@ test('@smoke runs the German seminar study after one project import through comp
   await expect(page.getByRole('heading', { name: 'Zwei Perspektiven vergleichen', exact: true })).toBeVisible();
   await expect(page.getByRole('textbox')).toHaveCount(0);
 });
+
+test('keeps a second tab out of an active study and releases the workspace on close', async ({page,context}) => {
+  await loadStudy(page);
+  await page.getByRole('button', {name:'Start sorting', exact:true}).click();
+  await page.getByRole('button', {name:'Pause', exact:true}).click();
+  const other = await context.newPage();
+  await other.goto('/');
+  await expect(other.getByRole('heading', {name:'SortBoard is open in another tab'})).toBeVisible();
+  await expect(other.getByRole('button', {name:/Resume round/})).toHaveCount(0);
+  await page.getByRole('button', {name:'Resume round 1'}).click();
+  await rankAll(page, false);
+  await page.getByRole('button', {name:'Finish round'}).click();
+  await expect(page.getByRole('button', {name:'Continue to round 2'})).toBeVisible();
+  await page.close();
+  await other.reload();
+  await expect(other.getByRole('button', {name:'Continue to round 2'})).toBeVisible();
+  const saved = await storedStudy(other);
+  expect(saved.sessions).toHaveLength(1);
+  expect(saved.sessions[0].recording.segments).toHaveLength(12);
+});
+
+test('locks the study material from first start and offers an editable copy', async ({page}) => {
+  await loadStudy(page);
+  await page.getByRole('button', {name:'Start sorting', exact:true}).click();
+  await page.getByRole('button', {name:'Pause', exact:true}).click();
+  await page.reload();
+  await page.getByRole('button', {name:'Workspace', exact:true}).click();
+  await expect(page.getByText('Study cards are locked.', {exact:true})).toBeVisible();
+  await expect(page.getByRole('button', {name:'Text card', exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button', {name:'Open sort', exact:true})).toBeDisabled();
+  await expect(page.getByRole('button', {name:'Undo', exact:true})).toBeDisabled();
+  await page.getByRole('button', {name:'Create editable copy'}).click();
+  await expect(page.getByRole('button', {name:'Text card', exact:true})).toBeEnabled();
+  expect((await storedStudy(page)).projects).toHaveLength(2);
+  expect((await storedStudy(page)).sessions).toHaveLength(1);
+});
+
+test('returning from study replay cannot replace the imported board with another project', async ({page},info) => {
+  await loadStudy(page);
+  await page.getByRole('button', {name:'Start sorting', exact:true}).click();
+  await rankAll(page, false);
+  await page.getByRole('button', {name:'Finish round'}).click();
+  await page.getByRole('button', {name:'Workspace', exact:true}).click();
+  const backup = async (name:string) => {
+    await page.getByRole('button', {name:'Project menu'}).click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', {name:'Export',exact:true}).click();
+    const path = info.outputPath(name + '.zip');
+    await (await download).saveAs(path);
+    return path;
+  };
+  const path = await backup('original');
+  const read = async (file:string) => {
+    const zip = await JSZip.loadAsync(await fs.readFile(file));
+    const json = async (name:string) => JSON.parse(await zip.file(name)!.async('string'));
+    const recording = (await json('sessions.json'))[0].recording;
+    const board = await json('board.json');
+    expect((await json('assets.json')).length).toBe(12);
+    expect(board.cards.map((c:any)=>c.assetId).sort()).toEqual(recording.cardsAtStart.map((c:any)=>c.assetId).sort());
+    return {start:recording.createdAt, end:recording.studyRound.completedAt, csv:await zip.file('results.csv')!.async('string')};
+  };
+  const before = await read(path);
+  await page.getByTestId('project-import-input').setInputFiles(path);
+  await page.getByRole('button', {name:'Replay round 1'}).click();
+  await page.getByRole('button', {name:'Back to study'}).click();
+  await page.reload();
+  await page.getByRole('button', {name:'Workspace', exact:true}).click();
+  expect(await read(await backup('again'))).toEqual(before);
+});
+
+
+test('allows just one writer without Web Locks, even on simultaneous open', async ({ context, page }) => {
+  await context.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
+  const second = await context.newPage();
+  const tabs = [page, second];
+  await Promise.all(tabs.map(tab => tab.goto('/')));
+  const state = (tab: Page) => tab.getByRole('dialog', { name: 'Welcome to SortBoard' })
+    .or(tab.getByRole('heading', { name: 'SortBoard is open in another tab' }));
+  for (const tab of tabs) await expect(state(tab)).toBeVisible();
+  const writer = await page.getByRole('dialog').isVisible() ? page : second;
+  const waiting = writer === page ? second : page;
+  await expect(writer.getByRole('dialog', { name: 'Welcome to SortBoard' })).toBeVisible();
+  await expect(waiting.getByRole('heading', { name: 'SortBoard is open in another tab' })).toBeVisible();
+  await writer.close();
+  await waiting.getByRole('button', { name: 'Try again' }).click();
+  await expect(waiting.getByRole('dialog', { name: 'Welcome to SortBoard' })).toBeVisible();
+});

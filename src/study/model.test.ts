@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createTestProject } from '../testFixtures/project';
 import { testStudy } from '../testFixtures/study';
-import { normalizeStudy, normalizeStudyRound, prepareStudyRound, studyRecordings, studyScores, studyDistribution } from './model';
+import { studyResultsCsv, normalizeStudy, normalizeStudyRound, prepareStudyRound, studyRecordings, studyScores, studyDistribution } from './model';
 import type { CardData, RecordingSession } from '../types';
 import { buildStageSurfaceScene, reflowCardsForStage, getQSortCardDisplayDimensions } from '../stageSurface';
 
@@ -99,5 +99,54 @@ describe('guided study data', () => {
     expect(distribution[3]).toEqual({ ...testStudy.scale[3], cardIds: [cards[1].id, cards[0].id] });
     expect(distribution[0].cardIds).toEqual([]);
     expect(JSON.stringify(recording)).toBe(before);
+  });
+});
+
+describe('one result per task', () => {
+  function ranked(createdAt: string, scoreIndex: number, done = true) {
+    const prepared = prepareStudyRound(testStudy, createTestProject().board.cards.slice(0, 12) as CardData[], 1200, 800);
+    const widget = prepared.workflow.widgets[0];
+    const cards = [...prepared.cards].sort((a,b) => a.id.localeCompare(b.id));
+    const slots = testStudy.scale.flatMap((s, i) => Array(s.capacity).fill(i));
+    const selected = slots.indexOf(scoreIndex);
+    [slots[0], slots[selected]] = [slots[selected], slots[0]];
+    const rec = { version: 5, createdAt, cardsAtStart: cards.map((c, i) => ({ ...c,
+      widgetAssignments: { [prepared.activeStageId]: { widgetId: widget.id, zoneId: 'score-' + slots[i], order: i } } })),
+      segments: [], workflowAtStart: prepared.workflow, activeStageIdAtStart: prepared.activeStageId,
+      studyRound: { ...testStudy.rounds[0], design: normalizeStudy(testStudy), completedAt: done ? createdAt : undefined },
+    } as unknown as RecordingSession;
+    return rec;
+  }
+  it('uses the same latest completed round for replay and CSV regardless of storage order', () => {
+    const old = ranked('2026-01-01T10:00:00Z', 0);
+    const latest = ranked('2026-01-01T11:00:00Z', 6);
+    const partial = ranked('2026-01-01T12:00:00Z', 1, false);
+    for (const list of [[old, latest, partial], [partial, latest, old]]) {
+      expect(studyRecordings(testStudy, list.map(recording => ({ recording })))[0]).toBe(latest);
+      expect(studyResultsCsv(testStudy, list).split('\r\n')[1]).toMatch(/,"3",""$/);
+    }
+  });
+  it('resolves identical timestamps deterministically and rejects missing final assignments', () => {
+    const time = '2026-01-01T10:00:00Z';
+    const a = { ...ranked(time, 0), sessionId: 'a' };
+    const b = { ...ranked(time, 6), sessionId: 'b' };
+    for (const list of [[a, b], [b, a]]) {
+      expect(studyRecordings(testStudy, list.map(recording => ({ recording })))[0]).toBe(b);
+      expect(studyResultsCsv(testStudy, list).split('\r\n')[1]).toMatch(/,"3",""$/);
+    }
+    b.cardsAtStart[0].widgetAssignments = {};
+    expect(() => studyResultsCsv(testStudy, [a, b])).toThrow(/missing placements/i);
+  });
+  it('refuses to merge different stimuli under the same ID or silently omit a replacement', () => {
+    const first = ranked('2026-01-01T10:00:00Z', 0);
+    const second = ranked('2026-01-01T11:00:00Z', 6);
+    Object.assign(second.studyRound!,testStudy.rounds[1]);
+    expect(studyResultsCsv(testStudy, [first,second]).split('\r\n')).toHaveLength(13);
+    const card = second.cardsAtStart[0];
+    card.meta.name = 'Edited';
+    expect(() => studyResultsCsv(testStudy, [first,second])).toThrow(/material/i);
+    card.meta.name = first.cardsAtStart[0].meta.name;
+    card.id = 'replacement';
+    expect(() => studyResultsCsv(testStudy, [first,second])).toThrow(/material/i);
   });
 });

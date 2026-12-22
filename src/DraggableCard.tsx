@@ -383,5 +383,19 @@ function DraggableCardComponent({
   );
 }
 
-export const DraggableCard = React.memo(DraggableCardComponent);
+// The replay timeline already interpolates each frame. Render its coordinates
+// directly, without drag springs or an extra animation on the initial result.
+function BoardCard(props: DraggableCardProps) {
+  if (props.mode !== 'end') return <DraggableCardComponent {...props} />;
+  const { card, cardW, cardH, locationLabel, onOpenPreview } = props;
+  const label = card.meta.name || card.meta.frontText || `${card.kind} card`;
+  return <div className="card card--sort card--static" data-testid={`card-${card.id}`} tabIndex={-1}
+    aria-label={`Card: ${label}${locationLabel ? `. Current area: ${locationLabel}` : ''}`}
+    style={{ transform: `translate(${card.x}px, ${card.y}px)`, zIndex: card.z, width: cardW, height: cardH }}
+    onDoubleClick={() => { if (card.kind !== 'text') onOpenPreview?.(card.id); }}>
+    <div className="card__surface"><CardPreview card={card} onOpenPreview={onOpenPreview} showPreviewButton /></div>
+  </div>;
+}
+
+export const DraggableCard = React.memo(BoardCard);
 DraggableCard.displayName = 'DraggableCard';

@@ -272,3 +272,34 @@ test.describe('keyboard card workflows', () => {
     await expect(source).toHaveCount(0);
   });
 });
+
+test('does not redirect the next arrow key to a card that moved in the previous frame', async ({ page }) => {
+  await openFreshApp(page);
+  await page.getByRole('button', { name: 'Start sorting' }).click();
+  await expect(page.getByTestId('recording-status')).toContainText('0 actions');
+  const [first, next] = await cards(page).evaluateAll(nodes => nodes.slice(0, 2).map(node => node.getAttribute('data-testid')!));
+  // Switch cards synchronously, before the move can schedule its scroll update.
+  await page.getByTestId(first).evaluate((element, nextId) => {
+    element.focus();
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    document.querySelector<HTMLElement>(`[data-testid="${nextId}"]`)!.focus();
+  }, next);
+  await afterBrowserPaint(page);
+  await expect(page.getByTestId('recording-status')).toContainText('1 action');
+  await expect(page.getByTestId(next)).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('recording-status')).toContainText('2 actions');
+  await page.getByRole('button', { name: 'Finish sorting' }).click();
+  await expect(page.getByText('Result', { exact: true })).toBeVisible();
+  const moves = await page.evaluate(() => new Promise<string[]>((resolve, reject) => {
+    const db = indexedDB.open('sortboard-mvp');
+    db.onerror = () => reject(db.error);
+    db.onsuccess = () => {
+      const rows = db.result.transaction('sessions').objectStore('sessions').getAll();
+      rows.onerror = () => reject(rows.error);
+      rows.onsuccess = () => resolve(rows.result[0].recording.segments.map((move: { cardId: string }) => 'card-' + move.cardId));
+      db.result.close();
+    };
+  }));
+  expect(moves).toEqual([first, next]);
+});

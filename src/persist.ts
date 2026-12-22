@@ -1,7 +1,8 @@
 import { nanoid } from 'nanoid';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import { normalizeStudy, normalizeStudyRound, studyResultsCsv, type StudyDefinition } from './study/model';
+import { normalizeStudy, normalizeStudyRound, sameStudyMaterial, studyRecordings, studyMaterialIssue, studyResultsCsv, type StudyDefinition } from './study/model';
 import {
+  sessionKey,
   TEXT_CARD_COLOR_KEYS,
   type BoardWidgetData,
   type CameraFrameSource,
@@ -919,6 +920,8 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
   return {
     version: 5,
     createdAt: recording.createdAt,
+    ...(recording.sessionId ? { sessionId: recording.sessionId } : {}),
+    ...(recording.completedAt ? { completedAt: recording.completedAt } : {}),
     cardW: recording.cardW,
     cardH: recording.cardH,
     boardW: recording.boardW,
@@ -1082,15 +1085,15 @@ function normalizeSession(session: PersistedSessionV1): PersistedSessionV1 {
     id: session.id,
     boardId: session.boardId,
     updatedAt: session.updatedAt,
-    recording: sanitizeRecording(session.recording),
+    recording: sanitizeRecording({ ...session.recording, sessionId: session.id }),
   };
 }
 
-function remapRecordingAssetIds(recording: RecordingSession, assetIdMap: Map<string, string>, createdAt: string): RecordingSession {
+function remapRecordingAssetIds(recording: RecordingSession, assetIdMap: Map<string, string>, sessionId: string): RecordingSession {
   const normalized = sanitizeRecording(recording);
   return {
     ...normalized,
-    createdAt,
+    sessionId,
     cardsAtStart: normalized.cardsAtStart.map((c) => {
       if (c.kind === 'text') return { ...c, src: undefined, posterSrc: undefined };
       const mapped = c.assetId ? assetIdMap.get(c.assetId) : undefined;
@@ -1160,18 +1163,6 @@ function validateCurrentExportAssets(value: unknown): asserts value is ProjectEx
   }
 }
 
-function nextIsoSessionId(existing: Set<string>, startMs: number) {
-  let cursor = startMs;
-  while (true) {
-    const id = new Date(cursor).toISOString();
-    if (!existing.has(id)) {
-      existing.add(id);
-      return id;
-    }
-    cursor += 1;
-  }
-}
-
 function createStores(db: IDBPDatabase<SortboardDB>) {
   if (!db.objectStoreNames.contains('boards')) {
     db.createObjectStore('boards');
@@ -1238,16 +1229,22 @@ export async function persistDeleteAsset(assetId: string) {
 
 export async function persistPutBoard(board: PersistedBoardV1) {
   const value = normalizeBoard(board);
-  const db = resolvedDb;
-  if (db) {
-    await db.put('boards', value, board.id);
-    return;
+  const db = resolvedDb ?? await getDB();
+  const tx = db.transaction(['boards', 'projects', 'sessions'], 'readwrite');
+  const boards = tx.objectStore('boards');
+  const study = (await tx.objectStore('projects').get(board.id))?.study;
+  if (study) {
+    const current = await boards.get(board.id);
+    // Only read recording histories if a setup save would change the material.
+    if (current && !sameStudyMaterial(current.cards, value.cards)) {
+      const rows = await tx.objectStore('sessions').index('byBoardId').getAll(board.id);
+      if (studyRecordings(study, rows).some(Boolean)) {
+        throw new Error('Study cards are locked. Create an editable copy to change them.');
+      }
+    }
   }
-  await (await getDB()).put(
-    'boards',
-    value,
-    board.id
-  );
+  await boards.put(value, board.id);
+  await tx.done;
 }
 
 export async function persistGetBoard(boardId: BoardId) {
@@ -1258,13 +1255,52 @@ export async function persistGetBoard(boardId: BoardId) {
 }
 
 export async function persistPutSession(session: PersistedSessionV1) {
-  const db = await getDB();
-  await db.put('sessions', normalizeSession(session), session.id);
+  const next = normalizeSession(session);
+  const db = resolvedDb ?? await getDB();
+  // Check and write under the same IndexedDB lock, including journal recovery
+  // and pagehide writes from an older tab.
+  const tx = db.transaction(['sessions', 'projects'], 'readwrite');
+  const sessions = tx.objectStore('sessions');
+  const current = await sessions.get(next.id);
+  if (current) {
+    const prior = current.recording;
+    if (current.boardId !== next.boardId || prior.createdAt !== next.recording.createdAt ||
+        prior.studyRound?.id !== next.recording.studyRound?.id) {
+      throw new Error('Recording identity mismatch.');
+    }
+    if (prior.completedAt || prior.studyRound?.completedAt) {
+      if (JSON.stringify(normalizeSession(current).recording) === JSON.stringify(next.recording)) return;
+      throw new Error('Cannot overwrite a completed recording.');
+    }
+    if (prior.studyRound && (!sameStudyMaterial(prior.cardsAtStart, next.recording.cardsAtStart) ||
+        prior.segments.some((segment, i) => segment.id !== next.recording.segments[i]?.id))) {
+      throw new Error('Study material or saved progress has changed.');
+    }
+  }
+  // A project timestamp failure must not report a failed finish after the
+  // recording has already been sealed. Commit both updates or neither.
+  const projects = tx.objectStore('projects');
+  const project = await projects.get(next.boardId);
+  try {
+    await sessions.put(next, next.id);
+    if (project) await projects.put({ ...project, updatedAt: Math.max(project.updatedAt, next.updatedAt) }, next.boardId);
+    await tx.done;
+  } catch (error) {
+    try { tx.abort(); } catch { /* Already aborted by IndexedDB. */ }
+    await tx.done.catch(() => {});
+    throw error;
+  }
 }
 
 export async function persistDeleteSession(sessionId: string) {
   const db = await getDB();
-  await db.delete('sessions', sessionId);
+  const tx = db.transaction('sessions', 'readwrite');
+  const saved = await tx.store.get(sessionId);
+  if (saved?.recording.completedAt || saved?.recording.studyRound?.completedAt) {
+    throw new Error('Cannot discard a completed recording.');
+  }
+  await tx.store.delete(sessionId);
+  await tx.done;
 }
 
 export async function persistListSessions(boardId: BoardId) {
@@ -1292,9 +1328,10 @@ export async function persistPutProject(project: PersistedProjectV1) {
 
 export async function persistTouchProject(projectId: string, updatedAt = Date.now()) {
   const db = await getDB();
-  const current = await db.get('projects', projectId);
-  if (!current) return;
-  await db.put('projects', { ...normalizeProject(current), updatedAt }, projectId);
+  const tx = db.transaction('projects', 'readwrite');
+  const current = await tx.store.get(projectId);
+  if (current) await tx.store.put({ ...normalizeProject(current), updatedAt }, projectId);
+  await tx.done;
 }
 
 export async function persistGetActiveProjectId() {
@@ -1434,11 +1471,24 @@ export async function persistCreateStudyParticipant(project: PersistedProjectV1,
 export async function persistStudyRoundStart(board: PersistedBoardV1, recording: RecordingSession) {
   const db = await getDB();
   const normalizedBoard = normalizeBoard(board);
-  const normalizedRecording = normalizeRecording(recording);
-  const tx = db.transaction(['boards', 'sessions'], 'readwrite');
+  const normalizedRecording = sanitizeRecording(recording);
+  const tx = db.transaction(['projects', 'boards', 'sessions'], 'readwrite');
+  const study = (await tx.objectStore('projects').get(board.id))?.study;
+  const round = normalizedRecording.studyRound;
+  if (!study || !round || !study.rounds.some(r => r.id === round.id)) {
+    throw new Error('Study design changed. Reload this project.');
+  }
+  const store = tx.objectStore('sessions');
+  const rows = await store.index('byBoardId').getAll(board.id);
+  const selected = studyRecordings(study, rows);
+  if (selected.some(r => r?.studyRound?.id === round.id)) {
+    throw new Error('This round has already started. Reload this project.');
+  }
+  const issue = studyMaterialIssue(normalizedBoard.cards, [...selected, normalizedRecording]);
+  if (issue) throw new Error(issue);
+  const id = sessionKey(recording);
+  await store.add({ version: 1, id, boardId: board.id, updatedAt: Date.now(), recording: normalizedRecording }, id);
   await tx.objectStore('boards').put(normalizedBoard, board.id);
-  await tx.objectStore('sessions').put({ version: 1, id: recording.createdAt, boardId: board.id,
-    updatedAt: Date.now(), recording: normalizedRecording }, recording.createdAt);
   await tx.done;
 }
 
@@ -1456,15 +1506,20 @@ export async function persistStudyDesign(project: PersistedProjectV1, board: Per
 export async function persistExportProjectZip(projectId: string): Promise<Blob> {
   const JSZip = await loadJSZip();
   const db = await getDB();
-  const rawProject = await db.get('projects', projectId);
-  const rawBoard = await db.get('boards', projectId);
+  const tx = db.transaction(['projects', 'boards', 'sessions', 'assets'], 'readonly');
+  const rawProject = await tx.objectStore('projects').get(projectId);
+  const rawBoard = await tx.objectStore('boards').get(projectId);
   if (!rawProject || !rawBoard) {
     throw new Error('Project not found');
   }
   const project = normalizeProject(rawProject);
   const board = normalizeBoard(rawBoard);
-  const sessions = ((await db.getAllFromIndex('sessions', 'byBoardId', projectId)) as PersistedSessionV1[]).map(normalizeSession);
+  const sessions = (await tx.objectStore('sessions').index('byBoardId').getAll(projectId)).map(normalizeSession);
 
+  if (project.study) {
+    const issue = studyMaterialIssue(board.cards, studyRecordings(project.study, sessions));
+    if (issue) throw new Error(issue);
+  }
   const assetIds = new Set<string>();
   collectAssetIdsFromBoard(board, assetIds);
   for (const session of sessions) {
@@ -1478,8 +1533,10 @@ export async function persistExportProjectZip(projectId: string): Promise<Blob> 
     throw new Error('Failed to initialize export archive');
   }
 
-  for (const assetId of assetIds) {
-    const asset = await db.get('assets', assetId);
+  const blobs = await Promise.all([...assetIds].map(id => tx.objectStore('assets').get(id)));
+  await tx.done;
+  for (const [i, assetId] of [...assetIds].entries()) {
+    const asset = blobs[i];
     if (!asset) {
       throw new Error(`Cannot export project: referenced asset is missing: ${assetId}`);
     }
@@ -1558,7 +1615,6 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
   const db = await getDB();
   const existingProjects = await db.getAll('projects');
   const existingProjectNames = new Set(existingProjects.map((p) => p.name));
-  const existingSessionIds = new Set((await db.getAllKeys('sessions')).map((x) => String(x)));
 
   const projectId = nanoid();
   const projectName = uniqueProjectName(importedProject.name || 'Imported Project', existingProjectNames);
@@ -1581,14 +1637,17 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
   }
 
   const sessionIdMap = new Map<string, string>();
-  const remappedSessions = importedSessions.map((session, idx) => {
-    const sessionId = nextIsoSessionId(existingSessionIds, now + idx);
+  // The new project namespace isolates repeated imports. Keep tie-breaking order
+  // stable even if a ZIP writer reordered sessions with identical timestamps.
+  const orderedSessions = [...importedSessions].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  const remappedSessions = orderedSessions.map((session, idx) => {
+    const sessionId = projectId + ':' + String(idx).padStart(10, '0');
     sessionIdMap.set(session.id, sessionId);
     return {
       version: 1 as const,
       id: sessionId,
       boardId: projectId,
-      updatedAt: now + idx,
+      updatedAt: session.updatedAt,
       recording: remapRecordingAssetIds(session.recording, assetIdMap, sessionId),
     };
   });
@@ -1617,7 +1676,7 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
     name: projectName,
     instructions: normalizeOptionalString(importedProject.instructions),
     study: normalizeStudy(importedProject.study),
-    createdAt: now,
+    createdAt: importedProject.createdAt,
     updatedAt: now,
   };
 
@@ -1632,7 +1691,7 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
   boards.put(remappedBoard, remappedBoard.id);
 
   for (const item of remappedSessions) {
-    sessions.put(item, item.id);
+    sessions.add(item, item.id);
   }
 
   for (const item of importedBlobs.values()) {

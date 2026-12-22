@@ -630,6 +630,8 @@ test('advances from pre-sort into q-sort distribution surfaces', async ({ page }
   await page.getByRole('button', { name: 'Q-Sort' }).click();
   await configureQSort(page);
   await page.getByRole('button', { name: 'Start sorting' }).click();
+  // Wait for the round to replace Setup before focusing the first card.
+  await expect(page.getByRole('button', { name: 'Continue to Q-Sort' })).toBeVisible();
   const ids = await cards(page).evaluateAll(nodes => nodes.map(n => n.getAttribute('data-testid')!));
   for (const id of ids) {
     await page.getByTestId(id).focus();

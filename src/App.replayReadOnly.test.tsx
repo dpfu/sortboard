@@ -273,6 +273,9 @@ async function enterReplay() {
 
 function displayedCardPosition(cardId: string) {
   const card = screen.getByTestId(`card-${cardId}`);
+  // Replay uses a real CSS transform. Setup still uses the mocked motion div.
+  const transform = card.style.transform.match(/^translate\(([-.\d]+)px,\s*([-.\d]+)px\)$/);
+  if (transform) return { x: Number(transform[1]), y: Number(transform[2]) };
   return {
     x: Number(card.getAttribute('data-replay-x')),
     y: Number(card.getAttribute('data-replay-y')),

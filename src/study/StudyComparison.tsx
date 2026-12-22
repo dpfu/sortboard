@@ -1,3 +1,4 @@
+import { sessionKey } from '../types';
 import * as React from 'react';
 import { Check, Images, Play, X } from 'lucide-react';
 import { CardPreview } from '../CardPreview';
@@ -25,10 +26,11 @@ export function StudyComparison({ study, recordings, cards, busy, onReplay, onPr
   const orderedCards = React.useMemo(() => [...cards].sort((a, b) => a.meta.name.localeCompare(b.meta.name, undefined, { numeric: true })), [cards]);
   const cardsById = React.useMemo(() => new Map(cards.map(card => [card.id, card])), [cards]);
   const distributions = React.useMemo(() => recordings.map(recording => recording ? studyDistribution(study, recording) : []), [study, recordings]);
-  const storageKey = `sortboard.comparison.v1:${study.id}:${recordings.map(recording => recording?.createdAt).join(':')}`;
+  const storageKey = `sortboard.comparison.v1:${study.id}:${recordings.map(recording => recording && sessionKey(recording)).join(':')}`;
   const [selection, setSelection] = React.useState(() => readSelection(storageKey, orderedCards));
   const [choosing, setChoosing] = React.useState(false);
   const [draft, setDraft] = React.useState<string[]>([]);
+  const chooseButton = React.useRef<HTMLButtonElement>(null);
   const dialog = React.useRef<HTMLDialogElement>(null);
   const dialogTitle = React.useId();
   const imageOnly = cards.every(card => card.kind === 'image');
@@ -48,7 +50,11 @@ export function StudyComparison({ study, recordings, cards, busy, onReplay, onPr
     setSelection(next);
     try { sessionStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Comparison also works without view storage. */ }
   };
-  const closeChooser = () => { dialog.current?.close(); setChoosing(false); };
+  const closeChooser = () => {
+    dialog.current?.close();
+    setChoosing(false);
+    chooseButton.current?.focus();
+  };
 
   if (!active) return null;
   return <div className="studyCompare" aria-label="Card comparison">
@@ -87,7 +93,7 @@ export function StudyComparison({ study, recordings, cards, busy, onReplay, onPr
       </div>
     </div>
     <div className="studyCompare__selectionHeading"><span>{selection.cardIds.length} {selection.cardIds.length === 1 ? noun : `${noun}s`} to discuss</span>
-      <button type="button" className="btn btn--ghost btn--tiny" onClick={() => { setDraft(selection.cardIds); setChoosing(true); }}><Images aria-hidden="true" />Choose {noun}s</button>
+      <button ref={chooseButton} type="button" className="btn btn--ghost btn--tiny" onClick={() => { setDraft(selection.cardIds); setChoosing(true); }}><Images aria-hidden="true" />Choose {noun}s</button>
     </div>
     <div className="studyCompare__picks" aria-label="Discussion cards">
       {selection.cardIds.map(id => {
