@@ -104,7 +104,7 @@ export function buildReplayIndex(rec: RecordingSession): ReplayIndex {
     tracks.set(c.id, { cardId: c.id, frames: [{ t: 0, x: c.x, y: c.y, state: 'idle' }] });
   }
 
-  let durationMs = 0;
+  let durationMs = Math.max(rec.events?.at(-1)?.tMs ?? 0, rec.elapsedMs ?? 0);
   const segs = [...rec.segments].sort((a, b) => a.t0 - b.t0);
   const cameraTrack = [...(rec.cameraTrack || [])].sort((a, b) => a.tMs - b.tMs);
   const stageTransitions = segs

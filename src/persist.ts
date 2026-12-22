@@ -1,3 +1,5 @@
+import type { Handoff } from './study/Handoff';
+import { normalizeEvents } from './recordingEvents';
 import { nanoid } from 'nanoid';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { normalizeStudy, normalizeStudyRound, sameStudyMaterial, studyRecordings, studyMaterialIssue, studyResultsCsv, type StudyDefinition } from './study/model';
@@ -94,7 +96,7 @@ export type PersistedProjectV1 = {
 };
 
 export type PersistedMetaV1 = {
-  key: 'activeProjectId';
+  key: 'activeProjectId' | 'handoff';
   value: string;
 };
 
@@ -145,7 +147,7 @@ interface SortboardDB extends DBSchema {
     value: PersistedProjectV1;
   };
   meta: {
-    key: 'activeProjectId';
+    key: 'activeProjectId' | 'handoff';
     value: PersistedMetaV1;
   };
   setupUndo: {
@@ -891,6 +893,7 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
       }
       return {
         type: 'drag' as const,
+        ...(segment.input === 'keyboard' || segment.input === 'pointer' ? { input: segment.input } : {}),
         id: segment.id,
         cardId: segment.cardId,
         t0: segment.t0,
@@ -920,6 +923,8 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
   return {
     version: 5,
     createdAt: recording.createdAt,
+    ...(recording.events !== undefined ? { events: normalizeEvents(recording.events, new Set(recording.cardsAtStart.map(c => c.id))) } : {}),
+    ...(Number.isSafeInteger(recording.elapsedMs) && recording.elapsedMs! >= 0 ? { elapsedMs: recording.elapsedMs } : {}),
     ...(recording.sessionId ? { sessionId: recording.sessionId } : {}),
     ...(recording.completedAt ? { completedAt: recording.completedAt } : {}),
     cardW: recording.cardW,
@@ -1272,8 +1277,11 @@ export async function persistPutSession(session: PersistedSessionV1) {
       if (JSON.stringify(normalizeSession(current).recording) === JSON.stringify(next.recording)) return;
       throw new Error('Cannot overwrite a completed recording.');
     }
-    if (prior.studyRound && (!sameStudyMaterial(prior.cardsAtStart, next.recording.cardsAtStart) ||
-        prior.segments.some((segment, i) => segment.id !== next.recording.segments[i]?.id))) {
+    if ((prior.events?.length || 0) > (next.recording.events?.length || 0)) {
+      throw new Error('Cannot remove recorded interactions.');
+    }
+    if ((prior.studyRound && !sameStudyMaterial(prior.cardsAtStart, next.recording.cardsAtStart)) ||
+        prior.segments.some((segment, i) => segment.id !== next.recording.segments[i]?.id)) {
       throw new Error('Study material or saved progress has changed.');
     }
   }
@@ -1332,6 +1340,20 @@ export async function persistTouchProject(projectId: string, updatedAt = Date.no
   const current = await tx.store.get(projectId);
   if (current) await tx.store.put({ ...normalizeProject(current), updatedAt }, projectId);
   await tx.done;
+}
+
+export async function persistGetHandoff(): Promise<Handoff | null> {
+  const row = await (await getDB()).get('meta', 'handoff');
+  if (!row) return null;
+  const lock = JSON.parse(row.value) as Handoff;
+  if (!lock?.projectId || !lock.salt || !lock.verifier) throw new Error('Invalid study handover.');
+  return lock;
+}
+
+export async function persistHandoff(lock: Handoff | null) {
+  const db = await getDB();
+  if (lock) await db.put('meta', { key: 'handoff', value: JSON.stringify(lock) }, 'handoff');
+  else await db.delete('meta', 'handoff');
 }
 
 export async function persistGetActiveProjectId() {
@@ -1456,7 +1478,7 @@ export async function persistGarbageCollectUnreferencedAssets() {
   return { removed };
 }
 
-export async function persistCreateStudyParticipant(project: PersistedProjectV1, board: PersistedBoardV1) {
+export async function persistCreateStudyParticipant(project: PersistedProjectV1, board: PersistedBoardV1, handoff?: Handoff) {
   const db = await getDB();
   const normalizedProject = normalizeProject(project);
   const normalizedBoard = normalizeBoard(board);
@@ -1465,6 +1487,7 @@ export async function persistCreateStudyParticipant(project: PersistedProjectV1,
   await tx.objectStore('projects').put(normalizedProject, project.id);
   await tx.objectStore('boards').put(normalizedBoard, board.id);
   await tx.objectStore('meta').put({ key: 'activeProjectId', value: project.id }, 'activeProjectId');
+  if (handoff) await tx.objectStore('meta').put({ key: 'handoff', value: JSON.stringify(handoff) }, 'handoff');
   await tx.done;
 }
 

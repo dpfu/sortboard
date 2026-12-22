@@ -54,7 +54,7 @@ Project ZIP exports contain the board state, sessions, asset metadata, media blo
 SortBoard is pre-release software and does not migrate older persistence formats. A local schema change may reset browser data, and ZIP import accepts only the current archive format. Invalid or unsupported archives are rejected before a project is created.
 
 
-All new Q-Sorts store a `study` definition in project metadata and a frozen `studyRound` statement/completion marker in each recording. `StudySetupDialog` edits tasks, scale values/capacities, anchors, optional Pre-Sort groups, language and discussion questions from regular Setup. `src/study/` owns validation, card reshuffling, score comparison, discussion screens and a same-tab recovery journal. App connects these screens to the existing board, recorder and replay; there is no separate sorting engine or database. Studies have one or more rounds sharing their cards and scale. Pre-Sort is optional within each round. `StudyComparison` shows a large selected card with a miniature distribution and replay action for each task. Distributions use recorded assignments, order and scale. Up to four discussion cards and the active card are retained in session storage per study run; these view preferences do not modify recordings or exports.
+All new Q-Sorts store a `study` definition in project metadata and a frozen `studyRound` statement/completion marker in each recording. `StudySetupDialog` edits tasks, scale values/capacities, anchors, optional Pre-Sort groups, language and discussion questions from regular Setup. `src/study/` owns validation, card reshuffling, score comparison, discussion screens and the handover dialog. App connects these screens to the existing board, recorder and replay; there is no separate sorting engine or database. Studies have one or more rounds sharing their cards and scale. Pre-Sort is optional within each round. `StudyComparison` shows a large selected card with a miniature distribution and replay action for each task. Distributions use recorded assignments, order and scale. Up to four discussion cards and the active card are retained in session storage per study run; these view preferences do not modify recordings or exports.
 
 The first round locks the material for the current design. Card order and board layout can vary. Card identity, kind, media, name, displayed text and color must agree. An editable copy starts without recordings. The same selection function supplies round replay, comparison and CSV. For duplicate attempts it prefers the last completion, then the latest start and finally the local session key. Unfinished attempts never supersede completed ones.
 
@@ -62,13 +62,17 @@ Saving an edited design atomically stores the project and prepared board with fr
 
 Study definitions and round metadata survive normal ZIP export/import. Guided exports also contain a derived score CSV and image credits. The discussion view has no free-text inputs; each completed round can be opened in the shared replay player before continuing to the next task. Older Q-Sort projects enter the same design editor before a new sort; their existing recordings remain readable. The metadata does not change the IndexedDB schema. `taskLanguage: 'de'` selects German exercise text while app controls remain English. Teaching archives are generated under ignored `output/` and transferred separately. `?study=climate-images` asks for project import on first use and reopens the matching local project on later visits. No local server or study backend is needed on GitHub Pages; neither teaching images nor participant results are uploaded there.
 
+Handover lives in the local IndexedDB `meta` store. It binds the participant interface to one project across reloads and study links. New participant creation writes the project, board, active project and handover in one transaction. The local return code verifier is excluded from project archives. Review lasts until the facilitator returns to participant mode, ends handover or reloads. The guard controls navigation only. Data remains accessible in browser storage.
+
 ## Recording and replay
 
 The app acquires a workspace lock before mounting. Web Locks serialize tabs. Where unavailable, a dedicated empty IndexedDB database uses exclusive upgrades to elect one writer. Session writes check identity, progress and completion in a read-write transaction. Starting an existing study round twice is rejected in the storage transaction. Each new recording has a local key independent of its original time. ZIP import remaps keys and media references together and preserves recording times.
 
 Setup is the canonical persisted board. Starting a sort captures its prepared state and creates a recording automatically. Live sorting is saved in the recording; returning to Setup or starting another session restores the preparation. Finishing awaits the recording save and opens its final result. Save errors leave sorting available for retry. Recordings can also be opened directly from Setup after a reload.
 
-A recording stores the initial board and workflow plus timestamped segments for:
+Before saving a recording checkpoint, `recordingJournal.ts` tries to keep a sanitized copy in session storage. Camera-only changes use a separate incremental journal. On reload, recovery checks the recording key and progress against the saved rows. A failed recovery keeps the pending copy for retry. A missing initial Open or Closed recording can be recreated. Guided rounds must already exist. **Resume sorting** requires a new-format unfinished recording with matching material, workflow, card layout and size.
+
+A recording stores the initial board and workflow. Timestamped segments describe the following changes.
 
 - card drags and sampled paths
 - group movement
@@ -76,6 +80,24 @@ A recording stores the initial board and workflow plus timestamped segments for:
 - workflow-stage transitions
 
 Recordings include timestamped `stackTrack` snapshots for card layering and, in Open sort, group names, membership, and order. Recordings without that track retain their existing playback behavior.
+
+### Event timing and interpretation
+
+In `sessions.json`, each row contains a `recording`. Times on the replay axis use milliseconds from the start. On resume the clock restarts just after the previous replay endpoint, excluding time away. A completed recording adds `elapsedMs` so playback can include time after the last move. Settling animations may extend the displayed duration.
+
+| Field or event | Meaning |
+| --- | --- |
+| `segments` | Committed actions. A drag records a card, input method when available, start and release times (`t0`, `t1`), release position, settled position and sampled path. |
+| `path` | Samples are `[timeMs, x, y]` in board coordinates. Pointer sampling targets a minimum interval of 33 ms and retains both ends of a hold. Across gaps longer than 80 ms, playback holds the previous position until the final 33 ms. Intermediate movement is estimated. |
+| `cameraTrack` and `stackTrack` | Changes in view and stacking, independent of the action count. |
+| `events[].type` | Additional markers at `tMs`, selectable in **View → Recorded events**. They never assign cards or change scores. |
+| `preview-open`, `preview-close` | The media preview for `cardId` opened or closed during sorting. Playback does not reopen it. |
+| `drop-rejected`, `drop-unchanged` | A rejected attempt or a release leaving placement unchanged. The event stores card ID, input method and attempted path. The board keeps its committed position. |
+| `pause`, `resume` | A saved study pause or resumption of an interrupted sort, with an ISO wall-clock timestamp in `at`. A reload alone does not establish a pause time. |
+
+A recording is a sampled interaction history. It cannot measure gaze, reasons for a pause, exact pointer travel or how much of a video was watched. No audio or screen capture is recorded. Older recordings without event data or hold samples retain the limits of their original traces.
+
+### Playback geometry
 
 Replay uses the same board renderer as live sorting and never writes replay poses back to the prepared board.
 

@@ -171,7 +171,13 @@ export interface WidgetAssignmentChange {
   assignment?: CardWidgetAssignment;
 }
 
+export type RecordingEvent =
+  | { type: 'preview-open' | 'preview-close'; tMs: number; cardId: string }
+  | { type: 'drop-rejected' | 'drop-unchanged'; tMs: number; cardId: string; input: 'keyboard' | 'pointer'; path: TraceSample[] }
+  | { type: 'pause' | 'resume'; tMs: number; at: string };
+
 export type DragSegment = {
+  input?: 'keyboard' | 'pointer';
   type: 'drag';
   id: string; // segment id
   cardId: string;
@@ -226,6 +232,8 @@ export interface StackKeyframe {
 }
 
 export interface RecordingSession {
+  events?: RecordingEvent[];
+  elapsedMs?: number;
   studyRound?: import('./study/model').StudyRoundRecording;
   version: 5;
   createdAt: string; // Original ISO start time, unchanged by transfer.

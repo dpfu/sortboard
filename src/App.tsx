@@ -1,3 +1,8 @@
+import { HandoffDialog, type HandoffAction, type Handoff } from './study/Handoff';
+import { persistGetHandoff, persistHandoff } from './persist';
+import { journalRecording, recoverRecording, clearRecordingJournal } from './recordingJournal';
+import { sampleDrag, eventLabels } from './recordingEvents';
+import type { RecordingEvent } from './types';
 import { sessionKey } from './types';
 import { ProjectMenu } from './ProjectMenu';
 import { ControlsDialog } from './ControlsDialog';
@@ -5,7 +10,7 @@ import { WelcomeDialog } from './WelcomeDialog';
 import { StudyScreens } from './study/StudyScreens';
 import { StudySetupDialog } from './study/StudySetupDialog';
 import { studyCopy } from './study/copy';
-import { prepareStudyRound, normalizeStudy, studyRecordings, studyMaterialIssue, journalStudyRecording, readStudyJournal, clearStudyJournal, type StudyDefinition } from './study/model';
+import { sameStudyMaterial, prepareStudyRound, normalizeStudy, studyRecordings, studyMaterialIssue, type StudyDefinition } from './study/model';
 import { persistStudyRoundStart, persistCreateStudyParticipant, persistStudyDesign } from './persist';
 import { buildStackBadges, stackFrame, stackFrameAt } from './stackRecording';
 import * as React from 'react';
@@ -212,6 +217,7 @@ function clearPendingCardMetaEdit(serialized: string) {
 }
 
 type ProjectBootstrapResult = {
+  handoff: Handoff | null;
   projects: PersistedProjectV1[];
   activeProjectId: string | null;
   firstVisit: boolean;
@@ -567,7 +573,9 @@ function bootstrapProjectsOnce() {
       const listed = await persistListProjects();
       const firstVisit = listed.length === 0;
 
-      let active = await persistGetActiveProjectId();
+      const handoff = await persistGetHandoff();
+      if (handoff && !listed.some(p => p.id === handoff.projectId && p.study)) throw new Error('Missing handover study.');
+      let active = handoff?.projectId ?? await persistGetActiveProjectId();
       if (!active || !listed.some((p) => p.id === active)) {
         active = listed[0]?.id || null;
         if (active) {
@@ -575,7 +583,7 @@ function bootstrapProjectsOnce() {
         }
       }
 
-      return { projects: listed, activeProjectId: active, firstVisit };
+      return { projects: listed, activeProjectId: active, firstVisit, handoff };
     })().finally(() => {
       projectBootstrapPromise = null;
     });
@@ -605,12 +613,17 @@ export default function App() {
   const [projects, setProjects] = React.useState<PersistedProjectV1[]>([]);
   const [activeProjectId, setActiveProjectId] = React.useState<string | null>(null);
   const [isProjectHydrated, setIsProjectHydrated] = React.useState(false);
+  const [storageFailure, setStorageFailure] = React.useState(false);
+  const [unsavedId, setUnsavedId] = React.useState<string | null>(null);
   const [projectStatus, setProjectStatus] = React.useState<string>('');
   const [isProjectBusy, setIsProjectBusy] = React.useState(false);
   const [isFirstVisit, setIsFirstVisit] = React.useState(false);
   const [projectBootstrapped, setProjectBootstrapped] = React.useState(false);
   const [showControls, setShowControls] = React.useState(false);
   const [showDemoProjects, setShowDemoProjects] = React.useState(false);
+  const [handoff, setHandoff] = React.useState<Handoff | null>(null);
+  const [accessAction, setAccessAction] = React.useState<HandoffAction | null>(null);
+  const [review, setReview] = React.useState(false);
   const [showStudyWorkspace, setShowStudyWorkspace] = React.useState(false);
   const [showStudySetup, setShowStudySetup] = React.useState(false);
   const [isStudyLoading, setIsStudyLoading] = React.useState(() => /^[a-z0-9-]+$/.test(new URLSearchParams(window.location.search).get('study') || ''));
@@ -744,9 +757,6 @@ export default function App() {
   const runSafePersistence = React.useCallback(async (label: string, task: () => Promise<void>) => {
     try {
       await task();
-      setProjectStatus((prev) =>
-        prev.startsWith('Couldn’t save your latest changes') ? '' : prev
-      );
       return true;
     } catch (err) {
       console.error(`[persist] ${label} failed`, err);
@@ -815,7 +825,7 @@ export default function App() {
     stackDragRef.current = null;
   }, [activeProjectId, cancelCardResize, cancelWidgetInteraction]);
 
-  // Recording + replay (minimal): record only drag segments, not idle mouse movement.
+  // Recording and replay
   const [recordingSession, setRecordingSession] = React.useState<RecordingSession | null>(null);
   const [replayView, setReplayView] = React.useState<ReplayViewState | null>(null);
   const replayViewRef = React.useRef<ReplayViewState | null>(null);
@@ -829,9 +839,19 @@ export default function App() {
   const recordingId = recordingSession ? sessionKey(recordingSession) : undefined;
   const discardedSessionIdsRef = React.useRef<Set<string>>(new Set());
   const [isRecording, setIsRecording] = React.useState(false);
+  React.useEffect(() => {
+    if (!isRecording || unsavedId !== recordingId) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [isRecording, unsavedId, recordingId]);
   const [isReplaying, setIsReplaying] = React.useState(false);
   const [replayTimeMs, setReplayTimeMs] = React.useState(0);
   const [sortViewScale, setSortViewScale] = React.useState(1);
+  const resumeCenterRef = React.useRef<{ x: number; y: number }>();
   const lastSortCameraRef = React.useRef<CameraView>(defaultCameraView(1200, 800));
   const [replayViewMode, setReplayViewMode] = React.useState<'recorded' | 'free'>('recorded');
   const [replayPresentationMode, setReplayPresentationMode] = React.useState<'fit' | 'actual'>('fit');
@@ -854,7 +874,7 @@ export default function App() {
     activeSeg: null,
   });
 
-  // rAF sampler (plan): onDrag just updates latest x/y; rAF loop samples at ~30Hz with Δdist gate.
+  // The animation-frame sampler keeps one point at each end of a hold.
   const latestDragRef = React.useRef<{ cardId: string; x: number; y: number } | null>(null);
   const samplerRafRef = React.useRef<number | null>(null);
   const setupGroupDragRef = React.useRef<SetupGroupDragState | null>(null);
@@ -934,20 +954,8 @@ export default function App() {
       if (latest && latest.cardId === seg.cardId) {
         const t = nowRecMs();
         if (t - recordingRef.current.lastSampleMs >= 33) {
-          const sx = Math.round(latest.x);
-          const sy = Math.round(latest.y);
-          const last = seg.path[seg.path.length - 1];
-          if (last) {
-            const dx = sx - last[1];
-            const dy = sy - last[2];
-            if (dx * dx + dy * dy >= 0.75 * 0.75) {
-              seg.path.push([t, sx, sy]);
-              recordingRef.current.lastSampleMs = t;
-            }
-          } else {
-            seg.path.push([t, sx, sy]);
-            recordingRef.current.lastSampleMs = t;
-          }
+          sampleDrag(seg.path, t, latest.x, latest.y);
+          recordingRef.current.lastSampleMs = t;
         }
       }
 
@@ -1188,6 +1196,9 @@ export default function App() {
           }
           completedBoardSaveRevisionRef.current.set(snapshot.id, Math.max(completedRevision, revision));
           await persistTouchProject(authoritativeSnapshot.id, authoritativeSnapshot.updatedAt);
+          if (activeProjectIdRef.current === snapshot.id && latestBoardSaveRevisionRef.current.get(snapshot.id) === revision) {
+            setProjectStatus(prev => prev.startsWith('Couldn’t save your latest changes') ? '' : prev);
+          }
           setProjects((prev) =>
             prev
               .map((project) =>
@@ -1230,12 +1241,14 @@ export default function App() {
   );
 
   const finishInFlightRef = React.useRef(false);
+  const pauseInFlightRef = React.useRef(false);
   const persistSessionSnapshot = React.useCallback(
     (snapshot: PersistedSessionV1, label: string, immediate = false) => {
       // A late autosave or pagehide must never supersede the queued finish.
       if (finishInFlightRef.current && !snapshot.recording.completedAt && !snapshot.recording.studyRound?.completedAt) {
         return Promise.resolve(true);
       }
+      if (pauseInFlightRef.current && snapshot.recording.events?.at(-1)?.type !== 'pause') return Promise.resolve(true);
       const revision = sessionSaveRevisionRef.current + 1;
       sessionSaveRevisionRef.current = revision;
       latestSessionSaveRevisionRef.current.set(snapshot.id, revision);
@@ -1253,10 +1266,11 @@ export default function App() {
           }
           completedSessionSaveRevisionRef.current.set(snapshot.id, Math.max(completedRevision, revision));
           acknowledgeCameraTrack(authoritative.boardId, authoritative.recording);
-          clearStudyJournal(authoritative.boardId, authoritative.recording);
+
           if (discardedSessionIdsRef.current.has(snapshot.id)) return;
           if (latestSessionSaveRevisionRef.current.get(snapshot.id) !== revision) return;
           if (activeProjectIdRef.current !== snapshot.boardId) return;
+          clearRecordingJournal(authoritative.boardId, authoritative.recording);
           const savedSession: SessionItem = {
             id: snapshot.id,
             updatedAt: snapshot.updatedAt,
@@ -1267,6 +1281,12 @@ export default function App() {
               (a, b) => b.updatedAt - a.updatedAt
             )
           );
+        }).then(ok => {
+          if (activeProjectIdRef.current === snapshot.boardId && !discardedSessionIdsRef.current.has(snapshot.id)
+              && latestSessionSaveRevisionRef.current.get(snapshot.id) === revision) {
+            setUnsavedId(ok ? null : snapshot.id);
+          }
+          return ok;
         });
       };
       return immediate ? task() : enqueuePersistenceTask(sessionSaveInFlightRef, task);
@@ -1309,12 +1329,6 @@ export default function App() {
     },
     [boardId, cancelPendingCameraSave, isProjectHydrated, isRecording, mode, persistSessionSnapshot, recordingSession]
   );
-
-  React.useLayoutEffect(() => {
-    if (boardId && mode === 'sort' && isRecording && recordingSession?.studyRound) {
-      journalStudyRecording(boardId, sanitizeRecording(recordingSession));
-    }
-  }, [boardId, mode, isRecording, recordingSession]);
 
   const flushCurrentRecordingSession = React.useCallback(
     async (label: string) => {
@@ -1603,15 +1617,21 @@ export default function App() {
     let cancelled = false;
 
     (async () => {
-      const { projects: listed, activeProjectId: active, firstVisit } = await bootstrapProjectsOnce();
+      const { projects: listed, activeProjectId: active, firstVisit, handoff: lock } = await bootstrapProjectsOnce();
 
       if (!cancelled) {
         setProjects(listed);
+        setHandoff(lock);
+        if (lock) setIsStudyLoading(false);
         setProjectBootstrapped(true);
         activateProject(active);
         if (firstVisit) setIsFirstVisit(true);
       }
-    })();
+    })().catch(error => {
+      if (cancelled) return;
+      console.error('[storage] Could not load the workspace', error);
+      setStorageFailure(true);
+    });
 
     return () => {
       cancelled = true;
@@ -1629,7 +1649,11 @@ export default function App() {
       const persisted = await persistGetSetupUndo(activeProjectId);
       if (cancelled) return;
       setSetupUndoPastForProject(activeProjectId, persisted?.past || [], false);
-    })();
+    })().catch(error => {
+      if (cancelled) return;
+      console.error('[storage] Could not load the workspace', error);
+      setStorageFailure(true);
+    });
 
     return () => {
       cancelled = true;
@@ -1654,17 +1678,9 @@ export default function App() {
       ]);
       if (cancelled) return;
 
-      const studyTail = readStudyJournal(boardId);
-      if (studyTail) {
-        const saved = persistedSessions.find(s => s.id === sessionKey(studyTail));
-        if (saved && !saved.recording.studyRound?.completedAt && studyTail.segments.length >= saved.recording.segments.length) {
-          const recovered = { ...saved, recording: studyTail, updatedAt: Date.now() };
-          if (await runSafePersistence('recover study progress', () => persistPutSession(recovered))) {
-            saved.recording = studyTail;
-            clearStudyJournal(boardId, studyTail);
-          }
-        } else if (saved?.recording.studyRound?.completedAt) clearStudyJournal(boardId);
-      }
+      const restored = await recoverRecording(boardId, persistedSessions);
+      if (cancelled) return;
+      if (restored) setProjectStatus('Recovered unsaved recording from this tab.');
       for (const session of persistedSessions) {
         if (session.recording.completedAt || session.recording.studyRound?.completedAt) {
           discardCameraJournal(boardId, session.id);
@@ -1674,7 +1690,8 @@ export default function App() {
         if (recovered !== session.recording) {
           session.recording = recovered;
           const saved = await runSafePersistence('pending camera recovery', () => persistPutSession(session));
-          if (saved) acknowledgeCameraTrack(boardId, recovered);
+          if (!saved) throw new Error('Camera recovery failed.');
+          acknowledgeCameraTrack(boardId, recovered);
           if (cancelled) return;
         } else acknowledgeCameraTrack(boardId, session.recording);
       }
@@ -1739,8 +1756,10 @@ export default function App() {
       const sessionItems = persistedSessions
         .map((s) => ({ id: s.id, updatedAt: s.updatedAt, recording: s.recording }))
         .sort((a, b) => b.updatedAt - a.updatedAt);
-      const activeSession =
-        (persisted.activeSessionId && sessionItems.find((s) => s.id === persisted.activeSessionId)) || sessionItems[0];
+      const latest = sessionItems[0];
+      const interrupted = latest?.recording.events && !latest.recording.completedAt && !latest.recording.studyRound;
+      const activeSession = interrupted ? latest :
+        (persisted.activeSessionId && sessionItems.find((s) => s.id === persisted.activeSessionId)) || latest;
 
       const hydratedCards = await hydrateCardsFromPersisted(
         persisted.cards.map((c) => ({ ...c, src: undefined }))
@@ -1780,7 +1799,11 @@ export default function App() {
       stopSampler();
       stopReplayImmediate();
       setIsProjectHydrated(true);
-    })();
+    })().catch(error => {
+      if (cancelled) return;
+      console.error('[storage] Could not load the workspace', error);
+      setStorageFailure(true);
+    });
 
     return () => {
       cancelled = true;
@@ -1816,12 +1839,21 @@ export default function App() {
     }
   }, [nowRecMs]);
 
+  const recordEvent = React.useCallback((event: RecordingEvent) => {
+    if (modeRef.current !== 'sort' || !isRecordingRef.current || finishInFlightRef.current) return;
+    setRecordingSession(prev => prev ? { ...prev, events: [...(prev.events || []), event] } : prev);
+  }, []);
   const openMediaPreview = React.useCallback((cardId: string) => {
     const source = modeRef.current === 'end' ? replayViewRef.current?.recording.cardsAtStart : cardsRef.current;
     const card = source?.find(entry => entry.id === cardId && entry.kind !== 'text');
-    if (card) setPreviewCard(card);
-  }, []);
-  const closeMediaPreview = React.useCallback(() => setPreviewCard(null), []);
+    if (!card || previewCard) return;
+    recordEvent({ type: 'preview-open', tMs: nowRecMs(), cardId });
+    setPreviewCard(card);
+  }, [nowRecMs, recordEvent, previewCard]);
+  const closeMediaPreview = React.useCallback(() => {
+    if (previewCard) recordEvent({ type: 'preview-close', tMs: nowRecMs(), cardId: previewCard.id });
+    setPreviewCard(null);
+  }, [nowRecMs, recordEvent, previewCard]);
 
   const bringStackToFront = React.useCallback((stackId: string) => {
     setCards((prev) => {
@@ -1998,23 +2030,23 @@ export default function App() {
         surfaceLayoutVersion: 3,
         cardsAtStart: startCards.map((card) => ({ ...card })),
         segments: [],
+        events: [],
         cameraTrack: [cameraFrame(initialCamera, 0, 'initial')],
         stackTrack: [stackFrame(startCards, startStacks, 0)],
       };
-      const sessionItem: SessionItem = {
-        id: sessionKey(session),
-        updatedAt: Date.now(),
-        recording: {
-          ...session,
-          cardsAtStart: session.cardsAtStart.map((card) => ({ ...card, src: undefined, posterSrc: undefined })),
-        },
-      };
-      return { session, sessionItem };
+      return session;
     },
     [cardHeight, cardLayoutMode, cardWidth, sortConfig]
   );
 
-  const beginSortingWorkflow = React.useCallback(() => {
+  const resumable = mode === 'setup' && isProjectHydrated && sortConfig.type !== 'qsort' &&
+    recordingSession?.events && !recordingSession.completedAt && !recordingSession.studyRound &&
+    recordingSession.sortConfig.type === sortConfig.type && recordingSession.cardW === cardWidth &&
+    recordingSession.cardLayoutModeAtStart === cardLayoutMode &&
+    JSON.stringify(recordingSession.workflowAtStart) === JSON.stringify(toPersistedWorkflow(workflow)) &&
+    sameStudyMaterial(recordingSession.cardsAtStart, cards) ? recordingSession : null;
+
+  const beginSortingWorkflow = React.useCallback((resume?: RecordingSession) => {
     stopReplayImmediate();
     stopSampler();
 
@@ -2034,7 +2066,14 @@ export default function App() {
     let startStageId = setup?.activeStageId || activeStageId;
     let startCards = sourceCards.map(card => ({ ...card }));
     let startStacks = (setup?.stacks || stacks).map(stack => ({ ...stack }));
-    if (sortConfig.type !== 'open' && sourceWorkflow.templateId === sortConfig.type) {
+    let offset = 0;
+    if (resume) {
+      const index = buildReplayIndex(resume);
+      offset = index.durationMs + 1;
+      startCards = replayCardsAt(resume, index, offset);
+      startStacks = stackFrameAt(resume.stackTrack, offset)?.stacks || [];
+      startStageId = replayStageIdAt(resume, index, offset);
+    } else if (sortConfig.type !== 'open' && sourceWorkflow.templateId === sortConfig.type) {
       const firstStageId = getDefaultActiveStageId(startWorkflow);
       if (firstStageId) {
         startStageId = firstStageId;
@@ -2057,18 +2096,23 @@ export default function App() {
     setWorkflow(startWorkflow);
     setActiveStageId(startStageId);
 
-    const { session, sessionItem } = createFreshSortingSession(startCards, startWorkflow, startStageId, startStacks);
+    const session: RecordingSession = resume
+      ? { ...resume, events: [...(resume.events || []), { type: 'resume', tMs: offset, at: new Date().toISOString() }] }
+      : createFreshSortingSession(startCards, startWorkflow, startStageId, startStacks);
+    const sessionItem: SessionItem = { id: sessionKey(session), updatedAt: Date.now(), recording: sanitizeRecording(session) };
     const initialCamera = cameraAt(
       session.cameraTrack,
-      0,
+      offset,
       defaultCameraView(session.boardW, session.boardH)
     );
+    resumeCenterRef.current = resume ? { x: initialCamera.centerX, y: initialCamera.centerY } : undefined;
     lastSortCameraRef.current = initialCamera;
     setSortViewScale(initialCamera.scale);
-    recordingRef.current.startPerf = performance.now();
+    recordingRef.current.startPerf = performance.now() - offset;
     recordingRef.current.lastSampleMs = -1;
     recordingRef.current.activeSeg = null;
 
+    setProjectStatus('');
     setRecordingSession(session);
     setSessions((prev) => [sessionItem, ...prev.filter((s) => s.id !== sessionKey(session))]);
     setIsRecording(true);
@@ -2093,7 +2137,7 @@ export default function App() {
   ]);
 
   const sortStartInFlightRef = React.useRef(false);
-  const startSortingWorkflow = React.useCallback(() => {
+  const startSortingWorkflow = React.useCallback((resume?: RecordingSession) => {
     if (!activeProjectId || !isProjectHydrated || isReplaying || sortStartInFlightRef.current) return;
 
     sortStartInFlightRef.current = true;
@@ -2112,7 +2156,7 @@ export default function App() {
           setProjectStatus('Could not save the latest board changes before sorting.');
           return;
         }
-        beginSortingWorkflow();
+        beginSortingWorkflow(resume);
       } finally {
         sortStartInFlightRef.current = false;
         setIsProjectBusy(false);
@@ -2133,7 +2177,10 @@ export default function App() {
     }
 
     discardedSessionIdsRef.current.add(sessionKey(current));
-    if (boardId) discardCameraJournal(boardId, sessionKey(current));
+    if (boardId) {
+      discardCameraJournal(boardId, sessionKey(current));
+      clearRecordingJournal(boardId);
+    }
     isRecordingRef.current = false;
 
     setIsRecording(false);
@@ -2148,6 +2195,7 @@ export default function App() {
       await persistDeleteSession(sessionKey(current));
     } catch (err) {
       console.error('[sorting] failed to delete discarded session', { sessionId: sessionKey(current), err });
+      setProjectStatus('Could not discard the unfinished recording. It may still be available after reloading.');
     }
   }, [boardId, cancelPendingCameraSave, recordingSession, stopReplayImmediate, stopSampler]);
 
@@ -2200,7 +2248,7 @@ export default function App() {
   const startReplay = React.useCallback(() => {
     if (
       !replayView ||
-      (replayView.recording.segments.length === 0 && (replayView.recording.cameraTrack?.length || 0) <= 1 && (replayView.recording.stackTrack?.length || 0) <= 1)
+      (!replayView.recording.events?.length && replayView.recording.segments.length === 0 && (replayView.recording.cameraTrack?.length || 0) <= 1 && (replayView.recording.stackTrack?.length || 0) <= 1)
     ) return;
 
     cancelReplayFrame();
@@ -2249,12 +2297,12 @@ export default function App() {
   }, [appendCameraKeyframe]);
 
   const endSorting = React.useCallback(async () => {
-    if (finishInFlightRef.current) return;
+    if (finishInFlightRef.current || pauseInFlightRef.current) return;
     finishInFlightRef.current = true;
     setIsProjectBusy(true);
     try {
       if (guidedStudy && recordingSession?.studyRound && boardId) {
-        const completed = { ...sanitizeRecording(recordingSession), studyRound: {
+        const completed = { ...sanitizeRecording(recordingSession), elapsedMs: nowRecMs(), studyRound: {
           ...recordingSession.studyRound, completedAt: new Date().toISOString(),
         } };
         cancelPendingCameraSave();
@@ -2263,7 +2311,7 @@ export default function App() {
           setProjectStatus('Could not save this round. Keep this tab open and try Finish round again.');
           return;
         }
-        clearStudyJournal(boardId);
+        clearRecordingJournal(boardId);
         isRecordingRef.current = false;
         setIsRecording(false);
         stopSampler();
@@ -2282,7 +2330,7 @@ export default function App() {
       }
       cancelPendingCameraSave();
       if (!boardId || !recordingSession) return;
-      const finished = { ...recordingSession, completedAt: new Date().toISOString() };
+      const finished = { ...recordingSession, elapsedMs: nowRecMs(), completedAt: new Date().toISOString() };
       if (!(await persistSessionSnapshot({ version: 1, id: sessionKey(finished), boardId,
         updatedAt: Date.now(), recording: sanitizeRecording(finished) }, 'save finished recording'))) {
         setProjectStatus('Could not save the recording. Please try finishing again.');
@@ -2942,6 +2990,7 @@ export default function App() {
         session = { ...saved, cardsAtStart: hydrated };
         const index = buildReplayIndex(session);
         offset = Math.max(1, index.durationMs + 1);
+        session.events = [...(session.events || []), { type: 'resume', tMs: offset, at: new Date().toISOString() }];
         nextCards = replayCardsAt(session, index, offset);
         nextWorkflow = session.workflowAtStart;
         stageId = replayStageIdAt(session, index, offset)!;
@@ -2951,7 +3000,7 @@ export default function App() {
         stageId = prepared.activeStageId;
         nextWorkflow = prepared.workflow;
         nextCards = reflowCardsForStage(prepared.cards, nextWorkflow, stageId, 'sort', viewport, 4);
-        session = createFreshSortingSession(nextCards, nextWorkflow, stageId, []).session;
+        session = createFreshSortingSession(nextCards, nextWorkflow, stageId, []);
         session.surfaceLayoutVersion = 4;
         session.studyRound = { ...guidedStudy.rounds[roundIndex], design: normalizeStudy(guidedStudy) };
         const snapshot = buildImmediateBoardSnapshot();
@@ -2988,13 +3037,23 @@ export default function App() {
     } finally { studyActionRef.current = false; setIsProjectBusy(false); }
   };
   const pauseStudyRound = async () => {
-    if (isProjectBusy) return;
+    if (isProjectBusy || pauseInFlightRef.current || finishInFlightRef.current) return;
+    pauseInFlightRef.current = true;
     setIsProjectBusy(true);
     try {
-      if (!(await flushCurrentRecordingSession('pause study round'))) {
+      if (!boardId || !recordingSession) return;
+      const paused: RecordingSession = { ...recordingSession, events: [...(recordingSession.events || []),
+        { type: 'pause', tMs: nowRecMs(), at: new Date().toISOString() }] };
+      cancelPendingCameraSave();
+      const checkpoint = sanitizeRecording(paused);
+      journalRecording(boardId, checkpoint);
+      if (!(await persistSessionSnapshot({ version: 1, id: sessionKey(paused), boardId, updatedAt: Date.now(),
+        recording: checkpoint }, 'pause study round', true))) {
+        journalRecording(boardId, sanitizeRecording(recordingSession));
         setProjectStatus('Could not save your progress. Keep this tab open and try Pause again.');
         return;
       }
+      setRecordingSession(paused);
       isRecordingRef.current = false;
       setIsRecording(false);
       stopSampler();
@@ -3007,7 +3066,7 @@ export default function App() {
       await fullscreen.exit(appFullscreenRef.current);
       setMode('setup');
       setProjectStatus('Your progress is saved. Resume whenever you are ready.');
-    } finally { setIsProjectBusy(false); }
+    } finally { pauseInFlightRef.current = false; setIsProjectBusy(false); }
   };
   const openStudyReplay = async (recording: RecordingSession) => {
     if (isProjectBusy) return;
@@ -3047,11 +3106,11 @@ export default function App() {
       setProjectStatus('Q-Sort design saved.');
     } finally { setIsProjectBusy(false); }
   };
-  const newStudyParticipant = async (editableCopy = false) => {
+  const newStudyParticipant = async (editableCopy: boolean, proof?: Omit<Handoff, 'projectId'>) => {
     if (!activeProject?.study || !boardId || isProjectBusy) return;
     setIsProjectBusy(true);
     try {
-      if (!(await flushCurrentBoardSnapshot('save before new participant', boardId))) return;
+      if (!(await flushCurrentBoardSnapshot('save before new participant', boardId))) throw new Error('Could not save this project.');
       const snapshot = buildImmediateBoardSnapshot();
       if (!snapshot) throw new Error('The study has not finished loading.');
       const id = nanoid();
@@ -3059,19 +3118,44 @@ export default function App() {
       const project = { ...activeProject, id, name: editableCopy ? activeProject.name + ' (copy)' : `${activeProject.study.title} / ${new Date(now).toLocaleString('en-GB')}`,
         createdAt: now, updatedAt: now };
       const prepared = prepareStudyRound(project.study!, cardsRef.current, 1200, 800);
+      const lock = proof ? { ...proof, projectId: id } : undefined;
       await persistCreateStudyParticipant(project, { ...snapshot, id, updatedAt: now, activeSessionId: undefined,
-        cards: toPersistedCards(prepared.cards), stacks: [], workflow: prepared.workflow, activeStageId: prepared.activeStageId });
-      await refreshProjects();
+        cards: toPersistedCards(prepared.cards), stacks: [], workflow: prepared.workflow, activeStageId: prepared.activeStageId }, lock);
+      if (lock) setHandoff(lock);
+      setProjects(previous => [project, ...previous]);
       if (editableCopy) editableCopyRef.current = id;
       activateProject(id);
       setProjectStatus(editableCopy ? 'Editable copy created without recordings.' : 'Ready for a new participant.');
       setMode('setup');
-    } catch (error) { setProjectStatus(`Could not prepare a new participant: ${String(error)}`); }
+    } catch (error) {
+      if (proof) throw error;
+      setProjectStatus(`Could not prepare a new participant: ${String(error)}`);
+    }
     finally { setIsProjectBusy(false); }
+  };
+  const confirmAccess = async (proof: Omit<Handoff, 'projectId'>) => {
+    if (!activeProjectId || !accessAction || isProjectBusy) return;
+    if (accessAction === 'new') {
+      await newStudyParticipant(false, proof);
+    } else if (accessAction === 'current') {
+      if (materialLocked) throw new Error('Start a new participant to keep previous results separate.');
+      if (!(await flushCurrentBoardSnapshot('save before handover', activeProjectId))) throw new Error('Could not save this project.');
+      const lock = { ...proof, projectId: activeProjectId };
+      await persistHandoff(lock);
+      setHandoff(lock);
+      setShowStudyWorkspace(false);
+    } else if (accessAction === 'end') {
+      await persistHandoff(null);
+      setHandoff(null);
+    }
+    setReview(accessAction === 'review');
+    setProjectStatus('');
+    setAccessAction(null);
   };
   const studyLinkHandled = React.useRef(false);
   React.useEffect(() => {
     const slug = new URLSearchParams(window.location.search).get('study');
+    if (handoff) { studyLinkHandled.current = true; return; }
     if (!projectBootstrapped || isProjectBusy || studyLinkHandled.current || !slug || !/^[a-z0-9-]+$/.test(slug)) return;
     studyLinkHandled.current = true;
     const existing = projects.find(p => p.id === activeProjectId && p.study?.id === slug) || projects.find(p => p.study?.id === slug);
@@ -3085,7 +3169,7 @@ export default function App() {
       setIsFirstVisit(false);
       setIsStudyLoading(false);
     }
-  }, [projectBootstrapped, activeProjectId, isProjectBusy, projects, activateProject]);
+  }, [projectBootstrapped, activeProjectId, isProjectBusy, projects, activateProject, handoff]);
 
 
   // Start IndexedDB writes as part of the commit. A page navigation cannot
@@ -3135,6 +3219,9 @@ export default function App() {
       return;
     }
     cancelPendingCameraSave();
+    // Journal completed actions before yielding. Camera-only frames already
+    // have a separate, incremental checkpoint above.
+    journalRecording(boardId, sanitizeRecording(recordingSession));
     void persistCurrentRecordingSession('session autosave');
   }, [boardId, cancelPendingCameraSave, flushPendingCameraSave, isProjectHydrated, isRecording, mode, persistCurrentRecordingSession, recordingSession]);
 
@@ -3631,6 +3718,7 @@ export default function App() {
         type: 'drag',
         id: nanoid(),
         cardId: leader.id,
+        input: 'pointer',
         t0: t,
         t1: t,
         from: { x: Math.round(leader.x), y: Math.round(leader.y) },
@@ -3745,10 +3833,7 @@ export default function App() {
               final: finalCard ? { x: finalCard.x, y: finalCard.y } : member.final,
             };
           });
-          const last = seg.path[seg.path.length - 1];
-          if (!last || last[0] !== t) {
-            seg.path.push([t, Math.round(seg.drop.x), Math.round(seg.drop.y)]);
-          }
+          sampleDrag(seg.path, t, seg.drop.x, seg.drop.y);
           setRecordingSession((prev) => (prev ? { ...prev, segments: [...prev.segments, seg], stackTrack: prev.stackTrack ? [...prev.stackTrack, stackFrame(cardsRef.current, stacksRef.current, seg.t1)] : undefined } : prev));
           recordingRef.current.activeSeg = null;
           stopSampler();
@@ -4054,7 +4139,7 @@ export default function App() {
   }, [handlePatchSelectedWidget, mode, selectedWidgetId]);
 
   const handleDragTraceStart = React.useCallback(
-    (id: string, x: number, y: number) => {
+    (id: string, x: number, y: number, input: 'keyboard' | 'pointer' = 'pointer') => {
       if (modeRef.current === 'setup') {
         const selection = selectedCardIdsRef.current;
         if (!hasWidgetWorkflow && selection.length > 1 && selection.includes(id)) {
@@ -4094,6 +4179,7 @@ export default function App() {
 
       recordingRef.current.activeSeg = {
         type: 'drag',
+        input,
         id: nanoid(),
         cardId: id,
         t0: t,
@@ -4221,17 +4307,20 @@ export default function App() {
 
       const movedIds = shouldMoveSelection ? selectedIdsForMove : [id];
       let didMove = false;
+      let accepted = !hasWidgetWorkflow;
+      let occupiedByOther = false;
       let nextState: { cards: CardData[]; stacks: StackData[] } = { cards: sourceCards, stacks: sourceStacks };
 
       if (hasWidgetWorkflow && card) {
         const stageId = activeStageIdRef.current;
         let nextCards = sourceCards;
-        let accepted = false;
         if (stageId) {
           const scene = buildSurfaceScene(stageId, sourceCards, workflowRef.current, mode === 'setup' ? 'setup' : 'sort', null);
           const hit = dropPoint
             ? findStageSurfaceDropTarget(scene, { x: dropPoint.x, y: dropPoint.y, w: 0, h: 0 })
             : findStageSurfaceDropTarget(scene, { x: dropPos.x, y: dropPos.y, w: finalPos.w, h: finalPos.h });
+          occupiedByOther = hit?.occupiedSlotIndex !== undefined &&
+            hit.occupiedSlotIndex !== card.widgetAssignments?.[stageId]?.slotIndex;
           const isLooseStage = scene.stageKind !== 'qsort';
           const source = getSourceWidget(workflowRef.current, stageId);
           const target = hit || (isLooseStage && source ? { widgetId: source.id, widgetKind: 'source' as const, zoneId: WIDGET_ZONE_CONTENT, zoneKind: 'content' as const } : null);
@@ -4319,6 +4408,10 @@ export default function App() {
       if (!didMove) {
         const seg = recordingRef.current.activeSeg;
         if (seg?.cardId === id) {
+          const tMs = nowRecMs();
+          sampleDrag(seg.path, tMs, newX, newY);
+          recordEvent({ type: accepted && !occupiedByOther ? 'drop-unchanged' : 'drop-rejected', cardId: id,
+            tMs, input: seg.input || 'pointer', path: seg.path });
           recordingRef.current.activeSeg = null;
           stopSampler();
         }
@@ -4343,10 +4436,7 @@ export default function App() {
           }
 
           // Ensure last keyframe exists at drop moment (use drop as the last path point).
-          const last = seg.path[seg.path.length - 1];
-          if (!last || last[0] !== t) {
-            seg.path.push([t, Math.round(seg.drop.x), Math.round(seg.drop.y)]);
-          }
+          sampleDrag(seg.path, t, seg.drop.x, seg.drop.y);
 
           if (seg.groupMembers) {
             seg.groupMembers = seg.groupMembers.map((member) => {
@@ -4383,6 +4473,7 @@ export default function App() {
       return true;
     },
     [
+      recordEvent,
       activeProjectId,
       buildSurfaceScene,
       commitBoardState,
@@ -4794,7 +4885,7 @@ export default function App() {
   );
   const hasReplayActivity =
     !!replayRecording &&
-    (replayRecording.segments.length > 0 || (replayRecording.cameraTrack?.length || 0) > 1 || (replayRecording.stackTrack?.length || 0) > 1);
+    (!!replayRecording.events?.length || replayRecording.segments.length > 0 || (replayRecording.cameraTrack?.length || 0) > 1 || (replayRecording.stackTrack?.length || 0) > 1);
   const handleReplayFreeZoomChange = React.useCallback((scale: number) => {
     setReplayFreeCamera((current) => ({ ...current, scale: clampBoardZoom(scale) }));
   }, []);
@@ -5301,7 +5392,22 @@ export default function App() {
     </div>
   );
 
-  if (isStudyLoading) return <div className="app app--study"><div className="studyShell"><main className="studyPage" role="status"><h1>Preparing study…</h1><p>Checking for a prepared project in this browser.</p></main></div></div>;
+  if (storageFailure) return <main className="studyPage" role="alert">
+    <h1>Could not load your workspace</h1>
+    <p>Keep this tab open. Check that browser storage is enabled and has space, then retry to recover pending changes.</p>
+    <button className="btn" onClick={() => window.location.reload()}>Try again</button>
+  </main>;
+
+  if (!projectBootstrapped || isStudyLoading) return <div className="app app--study"><div className="studyShell"><main className="studyPage" role="status"><h1>Preparing study…</h1><p>Checking for a prepared project in this browser.</p></main></div></div>;
+
+  const saveAlert = mode === 'sort' && (unsavedId === recordingId || projectStatus.startsWith('Could not save')) ?
+    <div className="recordingSaveAlert" role="alert">
+      {projectStatus.startsWith('Could not save') ? projectStatus :
+        'Could not save the latest recording. Keep this tab open. Check browser storage and retry.'}
+      <button className="btn btn--tiny" disabled={isProjectBusy} onClick={async () => {
+        if (await flushCurrentRecordingSession('retry recording save')) setProjectStatus('Progress saved. You can continue sorting.');
+      }}>Retry save</button>
+    </div> : null;
 
   if (needsStudyImport) return <div className="app app--study"><div className="studyShell">
     <header className="studyHeader"><span><PanelsTopLeft />SortBoard / Study setup</span><a href={import.meta.env.BASE_URL}>Open workspace</a></header>
@@ -5318,16 +5424,25 @@ export default function App() {
 
   if (activeProjectId && !isProjectHydrated) return <main className="studyPage" role="status">Loading project…</main>;
 
+  const accessDialog = accessAction ? <HandoffDialog action={accessAction} lock={handoff}
+    onCancel={() => setAccessAction(null)} onConfirm={confirmAccess} /> : null;
+  if (handoff && (activeProjectId !== handoff.projectId || !guidedStudy || materialIssue || showStudyWorkspace)) {
+    return <main className="studyPage"><h1>Study unavailable</h1><p role="alert">Ask your facilitator to check this study.</p>
+      <button className="btn" onClick={() => setAccessAction('end')}>End handover</button>{accessDialog}</main>;
+  }
   if (guidedStudy && !materialIssue && !showStudyWorkspace && mode === 'setup' && isProjectHydrated) return <div className="app app--study" ref={appFullscreenRef}>
+    {accessDialog}
     <StudyScreens study={guidedStudy} recordings={studyRounds} cards={cards} busy={isProjectBusy} status={projectStatus}
+      role={handoff ? review ? 'review' : 'participant' : 'facilitator'} onAccess={setAccessAction} onReturn={() => setReview(false)}
       onStart={index => void startStudyRound(index)} onReplay={recording => void openStudyReplay(recording)}
-      onExport={() => void handleExportProject()} onNew={() => void newStudyParticipant()}
+      onExport={() => void handleExportProject()}
       onWorkspace={() => setShowStudyWorkspace(true)} onPreview={card => openMediaPreview(card.id)} />
     {previewCard ? <VideoPreviewDialog card={previewCard} onClose={closeMediaPreview} showMetadata={false} /> : null}
   </div>;
 
   return (
     <div className={`app app--${mode}`} ref={appFullscreenRef}>
+      {accessDialog}
       {showStudySetup && activeProject ? <StudySetupDialog study={activeProject.study} projectName={activeProject.name} instructions={activeProject.instructions}
         workflow={workflow} cardCount={cards.length} onSave={saveStudyDesign} onClose={() => setShowStudySetup(false)} /> : null}
       {isFirstVisit && !showDemoProjects ? <WelcomeDialog busy={isProjectBusy} status={projectStatus}
@@ -5338,7 +5453,7 @@ export default function App() {
             onClose={() => setShowDemoProjects(false)} onImport={importProjectArchive} />
         </React.Suspense>
       ) : null}
-      <input
+      {!handoff && <input
         ref={projectImportInputRef}
         data-testid="project-import-input"
         className="srOnly"
@@ -5353,7 +5468,7 @@ export default function App() {
           }
           e.currentTarget.value = '';
         }}
-      />
+      />}
       {guidedStudy && !showStudyWorkspace && mode === 'end' ? <header className="studyHeader"><button className="btn btn--ghost" onClick={returnToSetupFromReplay}><ArrowLeft />Back to study</button><strong>{replayRecording?.studyRound?.title}</strong></header> : mode !== 'sort' ? <header className="appHeader">
         <span className="appHeader__brand"><PanelsTopLeft /><span>SortBoard</span></span>
         <ProjectMenu name={activeProject?.name || 'No project yet'} disabled={projectInteractionDisabled}>
@@ -5364,7 +5479,8 @@ export default function App() {
           <button type="button" className={mode === 'end' ? 'isActive' : ''} aria-label={`Recordings (${sessions.length})`} aria-current={mode === 'end' ? 'page' : undefined} disabled={projectInteractionDisabled} onClick={() => { if (mode === 'setup') void openRecordings(); }}><History />Recordings<span className="navCount">{sessions.length}</span></button>
         </nav>
         <div className="appHeader__tools">
-          {guidedStudy && !materialIssue ? <button className="btn btn--ghost" onClick={() => setShowStudyWorkspace(false)}>Participant view</button> : null}
+          {guidedStudy && !materialIssue && mode === 'setup' ? <button className="btn btn--ghost" disabled={projectInteractionDisabled}
+            onClick={() => setShowStudyWorkspace(false)}>Study overview</button> : null}
           {activeProject?.instructions ? <details className="projectInstructions"><summary aria-label="Instructions" title="Instructions"><BookOpen /><span className="toolbarLabel">Instructions</span></summary><p>{activeProject.instructions}</p></details> : null}
           <button className="btn btn--ghost btn--tiny" type="button" aria-label="Controls" title="Controls" onClick={() => setShowControls(true)}><HelpCircle /><span className="toolbarLabel">Controls</span></button>
           {mode === 'setup' ? <>
@@ -5377,6 +5493,12 @@ export default function App() {
         <div className="layout layout--setupThreePane">
           <aside className="panel">
             <div className="panel__demos"><button className="btn btn--ghost" type="button" disabled={projectInteractionDisabled} onClick={() => setShowDemoProjects(true)}><FolderOpen />Demo projects<ArrowRight /></button></div>
+            {resumable && <div className="panel__top">
+              <strong>Unfinished recording</strong>
+              <p className="hint">{countLabel(resumable.segments.length, 'action')} saved. Starting a new sort keeps this recording.</p>
+              <button className="btn" disabled={projectInteractionDisabled}
+                onClick={() => startSortingWorkflow(resumable)}>Resume sorting</button>
+            </div>}
             {sortingSetupIssue ? <div className="panel__top">
               {sortingSetupIssue ? (
                 <div className="actionHint" id="sorting-setup-issue" role="status">
@@ -5706,7 +5828,6 @@ export default function App() {
               <button className="btn btn--ghost sortBar__icon" aria-label={isSortFullscreen ? 'Exit full screen' : 'Full screen'} title={isSortFullscreen ? 'Exit full screen' : 'Full screen'} disabled={isProjectBusy || !fullscreen.supported} onClick={handleSortFullscreen}>{isSortFullscreen ? <Minimize /> : <Maximize />}</button>
               <span className="studyProgress" aria-label={`${studyPlacedCount} of ${cards.length} placed`} title={`${studyPlacedCount} of ${cards.length} placed`}>{studyPlacedCount}<span>/</span>{cards.length}</span>
               <button className="btn sortBar__finish" disabled={isProjectBusy || !canEndSorting} onClick={hasNextWorkflowStage ? handleAdvanceSortStage : () => void endSorting()}>{hasNextWorkflowStage ? 'Continue to Q-Sort' : 'Finish round'}<ArrowRight /></button>
-              {projectStatus.startsWith('Could not') ? <span className="fullscreenStatus" role="alert">{projectStatus}</span> : null}
             </> : guidedStudy ? <>
               <button className="btn btn--ghost btn--tiny" disabled={isProjectBusy} onClick={() => void pauseStudyRound()}>Pause</button>
               <div className="studySortPrompt" lang={guidedStudy.taskLanguage || 'en'}><small>Round {guidedStudy.rounds.findIndex(r => r.id === recordingSession?.studyRound?.id) + 1} of {guidedStudy.rounds.length} · {recordingSession?.studyRound?.title}</small>
@@ -5715,7 +5836,6 @@ export default function App() {
               <span className="sortBar__recIndicator" data-testid="recording-status" title={`Recording · ${countLabel(sortMoveCount, 'action')}`}>Recording</span>
               <button className="btn btn--ghost sortBar__icon" aria-label={isSortFullscreen ? 'Exit full screen' : 'Full screen'} disabled={isProjectBusy || !fullscreen.supported} onClick={handleSortFullscreen}>{isSortFullscreen ? <Minimize /> : <Maximize />}</button>
               <button className="btn sortBar__finish" disabled={isProjectBusy || !canEndSorting} onClick={hasNextWorkflowStage ? handleAdvanceSortStage : () => void endSorting()}>{hasNextWorkflowStage ? 'Continue to Q-Sort' : 'Finish round'}<ArrowRight /></button>
-              {projectStatus.startsWith('Could not') ? <span role="alert">{projectStatus}</span> : null}
             </> : <>
 
             <button className="btn btn--ghost sortBar__icon" type="button" aria-label="Leave sorting" title="Leave sorting"
@@ -5749,11 +5869,11 @@ export default function App() {
               {sortConfig.type === 'qsort' && hasNextWorkflowStage ? 'Continue to Q-Sort' : 'Finish sorting'}<ArrowRight />
             </button>
             {sortCompletionHint ? <span className="srOnly" id="sort-completion-hint">{sortCompletionHint}</span> : null}
-            {projectStatus.startsWith('Could not save') ? <span className="fullscreenStatus" role="alert">{projectStatus}</span> : null}
             {fullscreen.message ? <span className="fullscreenStatus" role="status">{fullscreen.message}</span> : null}
             </>}
           </div>
 
+          {saveAlert}
           <main className="main" {...(isProjectBusy ? { inert: '' } : {})}>
             <Board
               key={`${activeProjectId}:sort:${recordingId}`}
@@ -5771,6 +5891,7 @@ export default function App() {
               dragEnabled={boardDragEnabled}
               worldSize={sortWorldSize}
               viewScale={sortWorldSize ? sortViewScale : 1}
+              initialViewCenter={sortWorldSize ? resumeCenterRef.current : undefined}
               panEnabled={!!sortWorldSize}
               onViewChange={sortWorldSize ? handleSortBoardViewChange : undefined}
               onBringToFront={bringToFront}
@@ -5862,6 +5983,14 @@ export default function App() {
                   </div>
                 </div>
 
+                    {replayRecording?.events?.length ? <div className="recordedEvents" aria-label="Recorded events" role="group">
+                      <strong>Recorded events</strong>
+                      {replayRecording.events.map((event, i) => <button key={i} className="btn btn--ghost btn--tiny"
+                        onClick={() => { pauseReplay(); setReplayTimeMs(event.tMs); }}>
+                        {formatTimeMs(event.tMs)} {eventLabels[event.type]}{'cardId' in event
+                          ? ' / ' + replayRecording.cardsAtStart.find(c => c.id === event.cardId)?.meta.name : ''}
+                      </button>)}
+                    </div> : null}
                     <div className="replayViewOptions__activity">
                       <button className="btn btn--ghost btn--tiny" disabled={!replayActivityMarkers.length} onClick={() => { const previous = replayActivityMarkers.filter(marker => marker.t < replayTimeMs).at(-1) || replayActivityMarkers.at(-1); if (previous) { pauseReplay(); setReplayTimeMs(previous.t); } }}><SkipBack />Previous activity</button>
                       <button className="btn btn--ghost btn--tiny" disabled={!replayActivityMarkers.length} onClick={() => { const next = replayActivityMarkers.find(marker => marker.t > replayTimeMs) || replayActivityMarkers[0]; if (next) { pauseReplay(); setReplayTimeMs(next.t); } }}><SkipForward />Next activity</button>
@@ -5976,7 +6105,7 @@ export default function App() {
               </div>
             </section>}
 
-            {sessions.length > 0 ? <aside className="panel panel--sessions" aria-label="Replay sessions">
+            {sessions.length > 0 && !handoff ? <aside className="panel panel--sessions" aria-label="Replay sessions">
               <div className="panel--sessions__header">
                 <div className="sectionTitle">Sessions</div>
               </div>

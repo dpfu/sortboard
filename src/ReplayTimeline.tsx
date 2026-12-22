@@ -105,6 +105,13 @@ export function ReplayTimeline({ recordingSession, durationMs, timeMs, clusterMa
       }
     }
 
+    // Inspection and unsuccessful drops do not belong to the action count.
+    for (const event of recordingSession.events || []) {
+      const x = (event.tMs / dur) * cssW;
+      ctx.fillStyle = event.type.startsWith('drop-') ? '#ad511b' : '#365e49';
+      ctx.fillRect(Math.min(x, cssW - 3), 0, 3, 6);
+    }
+
     // Playhead
     const px = (timeMs / dur) * cssW;
     ctx.strokeStyle = color('--ink', '#202822');
@@ -113,7 +120,7 @@ export function ReplayTimeline({ recordingSession, durationMs, timeMs, clusterMa
     ctx.moveTo(px, 0);
     ctx.lineTo(px, cssH);
     ctx.stroke();
-  }, [clusterMarkers, durationMs, recordingSession.cameraTrack, recordingSession.segments, timeMs]);
+  }, [clusterMarkers, durationMs, recordingSession.cameraTrack, recordingSession.events, recordingSession.segments, timeMs]);
 
   React.useEffect(() => {
     draw();

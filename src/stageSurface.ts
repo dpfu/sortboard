@@ -32,6 +32,7 @@ export type SurfaceDropTarget = {
   zoneId: string;
   zoneKind: 'content' | 'presort-zone' | 'lane' | 'bucket';
   slotIndex?: number;
+  occupiedSlotIndex?: number;
 };
 
 type BaseSurfaceView = {
@@ -866,13 +867,13 @@ export function findStageSurfaceDropTarget(scene: StageSurfaceScene, bounds: Car
     }
     for (const bucket of surface.buckets) {
       if (rectContains(bucket, center.x, center.y)) {
-        const freeSlot = bucket.slots.find(slot => !slot.occupied && rectContains(slot, center.x, center.y));
+        const slot = bucket.slots.find(slot => rectContains(slot, center.x, center.y));
         return {
           widgetId: surface.widgetId,
           widgetKind: 'qsort',
           zoneId: bucket.zoneId,
           zoneKind: 'bucket',
-          ...(freeSlot ? { slotIndex: freeSlot.slotIndex } : {}),
+          ...(slot?.occupied ? { occupiedSlotIndex: slot.slotIndex } : slot ? { slotIndex: slot.slotIndex } : {}),
         };
       }
     }

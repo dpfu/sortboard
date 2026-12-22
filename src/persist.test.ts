@@ -150,6 +150,20 @@ describe('current persistence schema', () => {
     await persist.persistDeleteAll();
   });
 
+  it('protects unfinished Open sort actions and interactions from stale checkpoints', async () => {
+    const rec = recording([textCard('a')]);
+    rec.segments = [{ id: 'one', type: 'drag', input: 'keyboard', cardId: 'a', t0: 0, t1: 1,
+      from: { x: 20, y: 30 }, drop: { x: 21, y: 30 }, final: { x: 21, y: 30 }, path: [[0, 20, 30], [1, 21, 30]] }];
+    rec.events = [{ type: 'resume', tMs: 200, at: '2026-02-02T00:01:00Z' }];
+    const saved = { version: 1 as const, id: rec.createdAt, boardId: 'p', updatedAt: 1, recording: rec };
+    await persist.persistPutSession(saved);
+    await expect(persist.persistPutSession({ ...saved, recording: { ...rec, segments: [] } })).rejects.toThrow(/progress/);
+    await expect(persist.persistPutSession({ ...saved, recording: { ...rec, events: [] } })).rejects.toThrow(/interactions/);
+    const [row] = await persist.persistListSessions('p');
+    expect(row.recording.segments).toMatchObject(rec.segments);
+    expect(row.recording.events).toEqual(rec.events);
+  });
+
   it('never overwrites a completed study round, even from a stale tab', async () => {
     const rec = recording();
     rec.studyRound = { id: 'one', title: 'One', prompt: 'Rank' };

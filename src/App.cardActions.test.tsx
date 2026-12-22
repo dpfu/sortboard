@@ -251,6 +251,8 @@ describe('App setup card actions', () => {
     await createStackFromFirstTwoCards(container);
 
     await userEvent.click(screen.getByRole('button', { name: 'Start sorting' }));
+    // The badge already exists in Setup while Start sorting awaits the board save.
+    await screen.findByTestId('recording-status');
     const badge = await screen.findByRole('button', { name: 'Stack with 2 cards' });
 
     fireEvent.pointerDown(badge, { pointerId: 41, button: 0, clientX: 180, clientY: 120 });

@@ -84,6 +84,7 @@ async function recordedDragMidpointFraction(page: Page) {
           Array<{
             updatedAt: number;
             recording?: {
+              elapsedMs?: number;
               segments?: Array<{ type: string; t0: number; t1: number; settleMs?: number }>;
             };
           }>
@@ -99,7 +100,7 @@ async function recordedDragMidpointFraction(page: Page) {
         const drag = segments.find((segment) => segment.type === 'drag');
         if (!drag) return null;
         const duration = Math.max(
-          1,
+          recording?.elapsedMs ?? 1,
           ...segments.map((segment) => segment.t1 + (segment.settleMs || 0))
         );
         return { midpoint: (drag.t0 + drag.t1) / 2, duration };
@@ -108,6 +109,8 @@ async function recordedDragMidpointFraction(page: Page) {
     }, { message: 'wait for the physical drag recording to persist' })
     .toBe(true);
 
+  const timeline = page.getByTestId('replay-timeline');
+  await expect(timeline).toHaveAttribute('aria-valuemax', String(result!.duration));
   return result!.midpoint / result!.duration;
 }
 
@@ -136,7 +139,14 @@ async function completeOpenSession(page: Page, delta: Point) {
   await expect(page.getByRole('button', { name: 'Finish sorting' })).toBeVisible();
 
   const start = await settledCardPoint(card);
-  await dragLocatorBy(page, card, delta);
+  // Use a continuous gesture that spans multiple recording samples.
+  const rect = (await card.boundingBox())!;
+  const x = rect.x + rect.width / 2;
+  const y = rect.y + rect.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + delta.x, y + delta.y, { steps: 12 });
+  await page.mouse.up();
   await expect(page.getByText('Recording · 1 action')).toBeVisible();
   const final = await settledCardPoint(card);
   expect(pointDistance(start, final)).toBeGreaterThan(100);
@@ -188,7 +198,7 @@ test.describe('replay state isolation', () => {
     const { card, start, final } = await completeOpenSession(page, { x: 240, y: 120 });
 
     await page.getByRole('button', { name: 'Play recording' }).click();
-    await seekReplay(page, 0.6);
+    await seekReplay(page, await recordedDragMidpointFraction(page));
     await expect
       .poll(async () => pointDistance(await cardPoint(card), final))
       .toBeGreaterThan(20);

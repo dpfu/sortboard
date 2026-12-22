@@ -159,3 +159,14 @@
 .qSortDesignSummary { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
 .qSortDesignSummary .hint { font-size: 12px; }
 @media (max-width: 720px) { .studyPage { padding: 28px 18px; } .studyHeader { padding: 0 18px; } .sortBar--study { flex-wrap: wrap; padding: 10px 16px; } .studySortPrompt { flex-basis: 70%; } }
+
+.handoffActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.studyHeader:has(.handoffActions) { height: auto; min-height: 64px; flex-wrap: wrap; gap: 8px; padding-block: 10px; }
+.handoffDialog { width: min(94vw, 460px); padding: 28px; border: 1px solid #d3dfd5; border-radius: 16px; color: #24372c; }
+.handoffDialog::backdrop { background: rgb(18 32 26 / 40%); }
+.handoffDialog h2 { margin: 0; }
+.handoffDialog p { line-height: 1.5; }
+.handoffDialog label { display: grid; gap: 5px; margin: 16px 0; }
+.handoffDialog input { padding: 10px; border-radius: 6px; border: 1px solid #8a9b91; font: inherit; }
+.handoffDialog [role=alert] { color: #942d14; }
+.handoffDialog .handoffActions { justify-content: flex-end; }

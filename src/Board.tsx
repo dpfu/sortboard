@@ -62,6 +62,7 @@ export interface BoardProps {
   liftedCardIds?: string[];
   viewScale?: number;
   viewCenter?: { x: number; y: number };
+  initialViewCenter?: { x: number; y: number };
   worldSize?: { width: number; height: number };
   panEnabled?: boolean;
   onViewChange?: (view: CameraView, source: CameraFrameSource) => void;
@@ -81,7 +82,7 @@ export interface BoardProps {
   onClearSelection?: () => void;
   onLassoSelect?: (ids: string[], append: boolean) => void;
   onFilesAdded: (files: File[]) => void;
-  onDragTraceStart?: (id: string, x: number, y: number) => void;
+  onDragTraceStart?: (id: string, x: number, y: number, input?: 'keyboard' | 'pointer') => void;
   onDragTraceSample?: (id: string, x: number, y: number, dragPoint?: { x: number; y: number }) => void;
   onOpenPreview?: (id: string) => void;
 }
@@ -214,6 +215,7 @@ export function Board({
   liftedCardIds,
   viewScale = 1,
   viewCenter,
+  initialViewCenter,
   worldSize,
   panEnabled = false,
   onViewChange,
@@ -312,7 +314,7 @@ export function Board({
         const step = 32;
         const dx = direction === 'left' ? -step : direction === 'right' ? step : 0;
         const dy = direction === 'up' ? -step : direction === 'down' ? step : 0;
-        onDragTraceStart?.(id, card.x, card.y);
+        onDragTraceStart?.(id, card.x, card.y, 'keyboard');
         const moved = onMoveEnd(id, card.x + dx, card.y + dy);
         setKeyboardAnnouncement(moved ? `Moved ${card.meta.name}.` : `${card.meta.name} cannot move farther in that direction.`);
         restoreCardFocus();
@@ -340,7 +342,7 @@ export function Board({
           }
         }
       }
-      onDragTraceStart?.(id, card.x, card.y);
+      onDragTraceStart?.(id, card.x, card.y, 'keyboard');
       const moved = onMoveEnd(id, destination.x, destination.y, { x: destination.x + dims.w / 2, y: destination.y + dims.h / 2 });
       setKeyboardAnnouncement(
         moved ? `Moved ${card.meta.name} to ${target.label}.` : `${card.meta.name} cannot move to ${target.label}.`
@@ -430,7 +432,7 @@ export function Board({
     const initialCenter = mode === 'setup'
       ? { x: (boardRef.current?.clientWidth || worldSize.width) / 2, y: (boardRef.current?.clientHeight || worldSize.height) / 2 }
       : { x: worldSize.width / 2, y: worldSize.height / 2 };
-    placeCamera(viewCenter || lastViewCenterRef.current || initialCenter);
+    placeCamera(viewCenter || lastViewCenterRef.current || initialViewCenter || initialCenter);
     emitCameraView('zoom');
     const frame = window.requestAnimationFrame(() => {
       suppressCameraScrollRef.current = false;

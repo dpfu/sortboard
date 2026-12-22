@@ -4,9 +4,10 @@ Open **https://dpfu.github.io/sortboard/?study=climate-images** on the seminar c
 
 ## Prepare and hand over
 
-1. Copy the project ZIP to the seminar computer, open the link before connecting the projector, and import it once. Later visits reopen the matching local project. For a completed practice run, choose **New participant**; earlier results remain in their own project. An interrupted run offers **Resume round**.
+1. Copy the project ZIP to the seminar computer, open the link before connecting the projector, and import it once. Later visits reopen the matching local project. For a self-directed group after a completed practice run, import the original ZIP as a fresh project. An interrupted run offers **Resume round**.
 2. Assign one participant and two companions. One companion follows the reasons and asks open questions after each round; the other observes interaction and revisions. The [printable companion guide](https://dpfu.github.io/sortboard/studies/climate-images-guide.html) contains the roles and steps.
-3. Select **Start sorting**. The exercise starts in full screen where supported. Hand over the computer: the current statement stays visible throughout the sort, and **Controls** explains the gestures in German.
+3. For a self-directed group on its own browser profile, select **Start sorting**. This leaves facilitator controls available. The exercise starts in full screen where supported. **Controls** explains the gestures in German.
+4. On a shared computer, use [participant handover](../README.md#sharing-a-device) first. Use **New participant** after a completed run. The facilitator keeps the return code, opens **Review together** after each round, selects **Back to participant** to continue, and ends handover to access discussion questions and export.
 
 ## Participant sequence
 
@@ -17,7 +18,7 @@ Open **https://dpfu.github.io/sortboard/?study=climate-images** on the seminar c
 5. Use **Replay round 1 / 2** to revisit a hesitation or revision. **Play recording**, **Pause**, and the timeline control playback; **Back to study** returns to the discussion or final comparison.
 6. Select **Export study**, check the downloaded ZIP, and hand it to the instructor using the course's agreed channel. The archive contains both recordings, task statements, images, image credits and `results.csv`. Importing it restores the study in SortBoard.
 
-The group can complete this sequence without the instructor. **Pause** preserves an unfinished round; reloading the same link offers **Resume**. Work is stored in that browser, not submitted to GitHub or the instructor. Export before leaving a shared computer or clearing its browser data. Recording captures sorting movements, not audio or a screen video. Load the app with an internet connection; an offline reload is not guaranteed.
+A self-directed group can complete this sequence without the instructor. **Pause** preserves an unfinished round; reloading the same link offers **Resume**. Work is stored in that browser, not submitted to GitHub or the instructor. Export before leaving a shared computer or clearing its browser data. Recording captures sorting movements, not audio or a screen video. Load the app with an internet connection; an offline reload is not guaranteed.
 
 ## Material
 

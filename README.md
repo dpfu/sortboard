@@ -37,12 +37,23 @@ In Closed sort and Pre-Sort, cards stay where you release them. Dropping inside 
 
 Replay opens at the final result. **Go to start**, **Play recording**, and **Show result** control playback. **View** contains recorded-camera versus free-view navigation and display sizing. The recorded viewport remains fixed and is fitted into the current window.
 
+**View → Recorded events** jumps to preview opens and closes, rejected or unchanged drops, pauses and resumptions when present. These markers leave the score and action count unchanged. Replay interpolates sampled card positions. It cannot establish attention or intent. See the [recording format and limits](docs/architecture.md#event-timing-and-interpretation).
+
 
 ## Guided studies
 
 Every Q-Sort uses the same task-based flow, including a single round. In Setup, choose **Q-Sort → Set up tasks and rounds**. Starting an unconfigured Q-Sort also opens this editor. Enter one or more tasks, name the scale ends and middle, and set the values and places. **Fit to cards** adjusts capacities to the current card count. New designs start with one round and no Pre-Sort. Pre-Sort is optional and can have two named groups; older templates retain their group labels when configured. A task round is a complete sort; Pre-Sort is a preparation step within each round. Exercise language and discussion questions are configurable; app controls remain English.
 
-The resulting project uses the clean Q-Sort board with its current task above the grid. **Edit Q-Sort design** reopens the editor; **Participant view** previews the participant introduction. Importing a prepared study opens that introduction directly. Participants can replay each saved round directly from its result overview, discuss their choices and continue to an empty grid with the cards reshuffled. A paused or interrupted round can be resumed. The final comparison shows one large card beside miniature distributions for each task, with its placements highlighted. **Choose images** (or **Choose cards**) selects up to four cards to discuss. Replay is available beside each task; the selection stays in this tab when returning. **Discussion prompts** opens the optional questions.
+**Edit Q-Sort design** reopens the editor. **Study overview** opens the introduction as facilitator. Importing a prepared study opens it directly. **Start sorting** here keeps facilitator controls available for self-directed exercises.
+
+### Sharing a device
+
+1. Export a backup. Before the first round, select **Hand over to participant**. After a completed study, **New participant** creates a separate project and starts the same handover. Set a return code of at least six characters and keep it with the facilitator. There is no code reset.
+2. Participants can sort, pause, resume and continue with reshuffled cards. Reloading returns to participant mode. Workspace, previous projects, discussion prompts and exports stay hidden.
+3. After a round, enter the code under **Review together** for its result and replay. After the last round, **Choose images** (or **Choose cards**) shows up to four cards beside the distributions. **Back to participant** returns to the exercise.
+4. Use **End handover** and the code to restore facilitator controls, including **Discussion prompts** and **Export study**.
+
+Handover requires HTTPS or localhost. It limits navigation in this browser. Anyone with access to the browser's underlying storage can still access local data. The code and verifier stay out of project exports.
 
 Cards are locked as soon as the first round starts, including while it is paused. Use **Workspace** and **Create editable copy** to change the cards in a fresh project without recordings.
 
@@ -65,6 +76,8 @@ The welcome screen links to the library; **Demo projects** reopens it from Setup
 Projects, media, and recordings are stored in the browser with IndexedDB. SortBoard does not upload them. Open the workspace in one tab at a time. If you see a notice in a second tab, close the first tab and choose **Try again**.
 
 Importing a project creates separate local identifiers and preserves recording times. For older studies with multiple attempts at the same task, the comparison, round replay and CSV use the most recently completed attempt. Earlier recordings remain available in **Recordings**. If the study cards differ across rounds or from the board, inspect the recordings individually. SortBoard blocks the combined result and export in that case.
+
+If saving fails, keep the tab open, check available browser storage and use **Retry save**. Retry a failed finish or pause separately. **Try again** reloads a workspace that could not open. With session storage available, the same tab can recover pending checkpoints on reload. Choose **Resume sorting** for a compatible interrupted Open or Closed sort, or **Resume round** for a guided study. Closing the tab can lose unsaved changes.
 
 Clearing browser site data removes local projects. Export important work regularly with **Export project**.
 

@@ -93,6 +93,8 @@ test('@smoke keeps Q-Sort places fixed when adding, removing and replacing image
     return !!card && Math.abs(card.y - before[1]!.y) < 1;
   }).toBe(true);
   expect((await storedStudy(page)).sessions[0].recording.segments).toEqual(saved.segments);
+  await expect.poll(async () => (await storedStudy(page)).sessions[0].recording.events?.some((event: any) =>
+    event.type === 'drop-rejected' && event.path.length > 1 && event.cardId === ids[1].slice(5))).toBe(true);
   const fixedIds = [ids[0], ids[2], ids[3]];
   const fixedPositions = await Promise.all(fixedIds.map(id => page.getByTestId(id).boundingBox()));
   const remove = async (id: string) => {
@@ -228,6 +230,7 @@ test('authors three rounds with optional pre-sort and resumes the ranking stage 
   expect(stored.sessions).toHaveLength(3);
   expect(stored.sessions.every((s: any) => s.recording.studyRound.completedAt && s.recording.segments.some((seg: any) => seg.type === 'stage-transition'))).toBe(true);
   await page.getByRole('button', { name: 'New participant', exact: true }).click();
+  await beginHandover(page);
   expect((await storedStudy(page)).sessions).toHaveLength(3);
   await expect(page.getByRole('button', { name: 'Start sorting', exact: true })).toBeVisible();
 });
@@ -377,6 +380,7 @@ test('@smoke completes both guided rounds, preserves the first result, replays a
   await page.getByRole('button', { name: 'Back to study', exact: true }).click();
   const beforeNew = await storedStudy(page);
   await page.getByRole('button', { name: 'New participant', exact: true }).click();
+  await beginHandover(page);
   await expect(page.getByRole('button', { name: 'Start sorting', exact: true })).toBeVisible();
   const afterNew = await storedStudy(page);
   expect(afterNew.assets).toBe(beforeNew.assets);
@@ -613,4 +617,79 @@ test('allows just one writer without Web Locks, even on simultaneous open', asyn
   await writer.close();
   await waiting.getByRole('button', { name: 'Try again' }).click();
   await expect(waiting.getByRole('dialog', { name: 'Welcome to SortBoard' })).toBeVisible();
+});
+
+const returnCode = 'facilitator-123';
+
+async function beginHandover(page: Page) {
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Return code').fill(returnCode);
+  await dialog.getByLabel('Repeat code').fill(returnCode);
+  await dialog.getByRole('button', { name: 'Start handover' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Workspace' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'End handover' })).toBeVisible();
+}
+
+test('protects participant and review screens across reloads and alternate study links', async ({ page }) => {
+  test.setTimeout(60000);
+  await loadStudy(page);
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  const confirm = async (action: string, code = returnCode) => {
+    await click(action);
+    await page.getByLabel('Return code').fill(code);
+    await click('Confirm');
+  };
+  const restricted = async () => {
+    await expect(page.getByRole('button', { name: /Workspace|Export|Delete|New participant|Project menu|Recordings/ })).toHaveCount(0);
+    await expect(page.getByTestId('project-import-input')).toHaveCount(0);
+    await expect(page.getByText('For facilitators')).toHaveCount(0);
+    await expect(page.getByText('Discussion prompts')).toHaveCount(0);
+  };
+  await click('Hand over to participant');
+  await beginHandover(page);
+  await restricted();
+  await confirm('End handover', 'wrong-code');
+  await expect(page.getByRole('alert')).toContainText('Incorrect');
+  await click('Cancel');
+  await page.goto('/?study=another-study');
+  await expect(page.getByRole('button', { name: 'End handover' })).toBeVisible();
+  await restricted();
+  await click('Start sorting');
+  await click('Pause');
+  await page.reload();
+  await click('Resume round 1');
+  await rankAll(page, false);
+  await click('Finish round');
+  await expect(page.getByRole('button', { name: 'Review together' })).toBeVisible();
+  await restricted();
+  await expect(page.getByRole('button', { name: /Replay/ })).toHaveCount(0);
+  await confirm('Review together');
+  await click('Replay round 1');
+  await expect(page.getByTestId('replay-sessions')).toHaveCount(0);
+  await restricted();
+  await click('Back to study');
+  await expect(page.getByRole('button', { name: /Continue to/ })).toHaveCount(0);
+  await click('Back to participant');
+  await click('Continue to round 2');
+  await rankAll(page, false);
+  await click('Finish round');
+  await confirm('Review together');
+  await expect(page.locator('.studyCompareRound')).toHaveCount(2);
+  await restricted();
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Review together' })).toBeVisible();
+  await expect(page.locator('.studyCompareRound')).toHaveCount(0);
+  await confirm('End handover');
+  await expect(page.getByRole('button', { name: 'Workspace' })).toBeVisible();
+  const download = page.waitForEvent('download');
+  await click('Export study');
+  const zip = await JSZip.loadAsync(await fs.readFile(await (await download).path()));
+  for (const file of ['sessions.json', 'project.json', 'board.json']) {
+    const json = await zip.file(file)!.async('string');
+    expect(json).not.toContain(returnCode);
+    expect(json).not.toContain('verifier');
+  }
+  const recordings = JSON.parse(await zip.file('sessions.json')!.async('string'));
+  expect(recordings[0].recording.events.map((e: any) => e.type)).toEqual(['pause', 'resume']);
 });

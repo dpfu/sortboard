@@ -171,26 +171,3 @@ export function studyResultsCsv(study: StudyDefinition, recordings: RecordingSes
     ...[...cards].sort((a, b) => a.meta.name.localeCompare(b.meta.name)).map(c =>
       [c.id, c.meta.name, ...scores.map(s => s.get(c.id) ?? '')])].map(row => row.map(quote).join(',')).join('\r\n');
 }
-
-const journalKey = (projectId: string) => `sortboard.pending-study.v1:${projectId}`;
-export function journalStudyRecording(projectId: string, recording: RecordingSession) {
-  try {
-    sessionStorage.setItem(journalKey(projectId), JSON.stringify({ ...recording,
-      cardsAtStart: recording.cardsAtStart.map(c => ({ ...c, src: undefined, posterSrc: undefined })) }));
-  } catch { /* The regular IndexedDB checkpoint remains active. */ }
-}
-export function readStudyJournal(projectId: string): RecordingSession | null {
-  try {
-    const raw = sessionStorage.getItem(journalKey(projectId));
-    if (!raw) return null;
-    const value = JSON.parse(raw) as RecordingSession;
-    return value.version === 5 && value.studyRound && Array.isArray(value.cardsAtStart) && Array.isArray(value.segments) ? value : null;
-  } catch { return null; }
-}
-export function clearStudyJournal(projectId: string, saved?: RecordingSession) {
-  try {
-    const pending = readStudyJournal(projectId);
-    if (!saved || (pending && sessionKey(pending) === sessionKey(saved) && JSON.stringify(pending) === JSON.stringify({ ...saved,
-      cardsAtStart: saved.cardsAtStart.map(c => ({ ...c, src: undefined, posterSrc: undefined })) }))) sessionStorage.removeItem(journalKey(projectId));
-  } catch { /* Storage may be unavailable. */ }
-}
