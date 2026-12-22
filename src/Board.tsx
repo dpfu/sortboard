@@ -1,3 +1,5 @@
+import { acceptsTags } from './widgetSort';
+import { anchorAt, displayLabel } from './study/layout';
 import { StackNameInput } from './StackNameInput';
 import * as React from 'react';
 import { LocateFixed, Pencil } from 'lucide-react';
@@ -44,6 +46,7 @@ type KeyboardDropTarget = {
   w: number;
   h: number;
   available: boolean;
+  accepts?: (card: CardData) => boolean;
   dropCenter?: { x: number; y: number };
 };
 
@@ -92,7 +95,7 @@ function surfaceStateClass(state?: string) {
   return state && state !== 'idle' ? `is-${state}` : '';
 }
 
-function keyboardDropTargets(scene: StageSurfaceScene | null | undefined): KeyboardDropTarget[] {
+function keyboardDropTargets(scene: StageSurfaceScene | null | undefined, prompt?: BoardProps['studyPrompt']): KeyboardDropTarget[] {
   if (!scene) return [];
   const targets: KeyboardDropTarget[] = [];
   for (const surface of scene.surfaces) {
@@ -110,6 +113,7 @@ function keyboardDropTargets(scene: StageSurfaceScene | null | undefined): Keybo
       continue;
     }
     if (surface.kind === 'sink') {
+      const { category } = surface;
       targets.push({
         key: `${surface.widgetId}:${surface.zoneId}`,
         kind: 'sink',
@@ -118,8 +122,9 @@ function keyboardDropTargets(scene: StageSurfaceScene | null | undefined): Keybo
         y: surface.y,
         w: surface.w,
         h: surface.h,
-        // App owns tag and capacity validation; rejected moves are discarded.
         available: true,
+        accepts: category ? card => acceptsTags(category, card) &&
+          (category.capacityMode !== 'limited' || surface.count < (category.capacity ?? 1)) : undefined,
       });
       continue;
     }
@@ -135,12 +140,12 @@ function keyboardDropTargets(scene: StageSurfaceScene | null | undefined): Keybo
         available: true,
       });
     }
-    for (const bucket of surface.buckets) {
+    for (const [i, bucket] of surface.buckets.entries()) {
       const freeSlot = bucket.slots.find(slot => !slot.occupied);
       targets.push({
         key: `${surface.widgetId}:${bucket.zoneId}`,
         kind: 'bucket',
-        label: bucket.label,
+        label: [bucket.label, anchorAt(prompt?.scale, i, surface.buckets.length)].filter(Boolean).join(' / '),
         x: bucket.x,
         y: bucket.y,
         w: bucket.w,
@@ -191,7 +196,9 @@ function nextKeyboardDropTarget(
     })
     .filter((candidate) => candidate.primary > 1)
     .sort((a, b) => a.score - b.score);
-  return candidates[0]?.target || null;
+  // Prefer a reachable category. If none qualifies, let normal drop
+  // validation announce and record the attempted move to the nearest one.
+  return candidates.find(({ target }) => !target.accepts || target.accepts(card))?.target ?? candidates[0]?.target ?? null;
 }
 
 export const boardKeyboardTestUtils = {
@@ -274,7 +281,7 @@ export function Board({
     }
     return next;
   }, [baseCardWidth, cardLayoutMode, cards, liftedCardDimsById, liftedCardIdSet, qSortSurface, surfaceScene]);
-  const keyboardTargets = React.useMemo(() => keyboardDropTargets(surfaceScene), [surfaceScene]);
+  const keyboardTargets = React.useMemo(() => keyboardDropTargets(surfaceScene, studyPrompt), [surfaceScene, studyPrompt]);
   const cardsRef = React.useRef(cards);
   const cardDimsByIdRef = React.useRef(cardDimsById);
   const keyboardTargetsRef = React.useRef(keyboardTargets);
@@ -917,7 +924,7 @@ export function Board({
 
               {surface.promptRect && studyPrompt ? <h1 className="studyBoard__prompt studySortPrompt" lang={studyPrompt.language}
                 style={{ left: surface.promptRect.x - surface.x, top: surface.promptRect.y - surface.y, width: surface.promptRect.w, height: surface.promptRect.h }}>
-                {studyPrompt.text}
+                <span>{studyPrompt.text}</span>
               </h1> : null}
               <div
                 className="boardQSort__distribution"
@@ -961,13 +968,14 @@ export function Board({
                       height: bucket.h,
                     }}
                   >
-                    <div className="widgetBucket__footer">
+                    <div className="widgetBucket__footer" lang={studyPrompt?.language}
+                      style={surface.layoutVersion === 4 ? { height: bucket.baselineY - bucket.y } : undefined}>
                       <div className="widgetBucket__label">
-                        {/^[1-9]\d*$/.test(bucket.label) ? `+${bucket.label}` : bucket.label}
+                        {displayLabel(bucket.label)}
                       </div>
                       <div className={`widgetBucket__meta ${surface.layoutVersion === 4 ? 'srOnly' : ''}`}>{bucket.capacityLabel}</div>
                       {surface.layoutVersion === 4 && studyPrompt ? <div className="studyBoard__anchor" lang={studyPrompt.language}>
-                        {bucketIndex === 0 ? studyPrompt.scale.disagree : bucketIndex === surface.buckets.length - 1 ? studyPrompt.scale.agree : bucket.isCenter ? studyPrompt.scale.undecided : null}
+                        {anchorAt(studyPrompt.scale, bucketIndex, surface.buckets.length)}
                       </div> : null}
                     </div>
                     <div

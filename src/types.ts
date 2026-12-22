@@ -231,7 +231,10 @@ export interface StackKeyframe {
   cards: Array<Pick<CardData, 'id' | 'stackId' | 'stackOrder' | 'z'>>;
 }
 
+export type StudyTextLayout = { promptHeight: number; headerHeight: number };
+
 export interface RecordingSession {
+  studyTextLayout?: StudyTextLayout;
   events?: RecordingEvent[];
   elapsedMs?: number;
   studyRound?: import('./study/model').StudyRoundRecording;

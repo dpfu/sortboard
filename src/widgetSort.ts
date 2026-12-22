@@ -2,6 +2,7 @@ import type {
   BoardWidgetData,
   CardData,
   CardWidgetAssignment,
+  CategoryWidgetData,
   PreSortWidgetData,
   QSortWidgetData,
   SortWorkflowData,
@@ -199,6 +200,12 @@ export function layoutCardsInQSortBucketSlots(
   return next;
 }
 
+export function acceptsTags(category: CategoryWidgetData, card: CardData) {
+  if (!category.allowedTags.length) return true;
+  const tags = new Set((card.meta.tags || []).map(tag => tag.trim().toLowerCase()).filter(Boolean));
+  return category.allowedTags.some(tag => tags.has(tag.trim().toLowerCase()));
+}
+
 export function validateWidgetDrop(
   workflow: SortWorkflowData,
   stageId: string,
@@ -210,11 +217,7 @@ export function validateWidgetDrop(
   if (!widget) return { accepted: false, state: 'invalid' };
   if (widget.kind === 'source' || widget.kind === 'pre-sort') return { accepted: true, state: 'valid' };
   if (widget.kind === 'category') {
-    const tags = new Set((card.meta.tags || []).map((tag) => tag.trim().toLowerCase()).filter(Boolean));
-    if (widget.allowedTags.length > 0) {
-      const hasMatch = widget.allowedTags.some((tag) => tags.has(tag.trim().toLowerCase()));
-      if (!hasMatch) return { accepted: false, state: 'invalid' };
-    }
+    if (!acceptsTags(widget, card)) return { accepted: false, state: 'invalid' };
     if (widget.capacityMode === 'limited') {
       const count = countCardsInWidgetZone(cards, stageId, widget.id, WIDGET_ZONE_CONTENT);
       const assignment = getAssignment(card, stageId);

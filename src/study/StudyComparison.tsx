@@ -53,17 +53,22 @@ export function StudyComparison({ study, recordings, cards, busy, onReplay, onPr
   const closeChooser = () => {
     dialog.current?.close();
     setChoosing(false);
-    chooseButton.current?.focus();
+    // WebKit can reset focus to the body after the native dialog closes.
+    const trigger = chooseButton.current;
+    trigger?.focus();
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body && trigger?.isConnected) trigger.focus();
+    });
   };
 
   if (!active) return null;
-  return <div className="studyCompare" aria-label="Card comparison">
+  return <div className="studyCompare" role="region" aria-label="Card comparison">
     <div className="studyCompare__stage">
       <figure className="studyCompare__focus">
         <button type="button" className="studyCompare__hero" onClick={() => onPreview(active)} aria-label={`Enlarge ${noun} ${active.meta.name}`}>
           <CardPreview card={active} showPreviewButton={false} />
         </button>
-        <figcaption aria-live="polite"><strong>{active.meta.name}</strong><span className="studyCompare__movement" aria-label="Placements in round order">{placements(active.id)}</span></figcaption>
+        <figcaption aria-live="polite"><strong>{active.meta.name}</strong><span className="studyCompare__movement" role="img" aria-label={`Placements in round order: ${placements(active.id)}`}>{placements(active.id)}</span></figcaption>
       </figure>
       <div className="studyCompare__rounds">
         {recordings.map((recording, i) => {
@@ -73,11 +78,11 @@ export function StudyComparison({ study, recordings, cards, busy, onReplay, onPr
           const selected = position(i, active.id);
           return <section className="studyCompareRound" key={task.id} aria-label={`Round ${i + 1} · ${task.title}`}>
             <header><div><span className="studyCompareRound__number">Round {i + 1}</span><h3>{task.title}</h3></div>
-              <span className="studyCompareRound__score" aria-label={`Score: ${selected ? scoreLabel(selected.value) : 'not placed'}`}>{selected ? scoreLabel(selected.value) : '—'}</span>
+              <span className="studyCompareRound__score" role="img" aria-label={`Score: ${selected ? scoreLabel(selected.value) : 'not placed'}`}>{selected ? scoreLabel(selected.value) : '—'}</span>
               <button type="button" className="btn btn--ghost btn--tiny" disabled={busy} onClick={() => onReplay(recording)} aria-label={`Replay round ${i + 1} · ${task.title}`}><Play aria-hidden="true" />Replay</button>
             </header>
             <p className="studyCompareRound__prompt">{task.prompt}</p>
-            <div className="studyCompareRound__scroll">
+            <div className="studyCompareRound__scroll" role="group" tabIndex={0} aria-label={`Distribution for round ${i + 1}`}>
               <div className="studyCompareGrid" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(30px, 1fr))` }} role="img"
                 aria-label={`Round ${i + 1}: ${active.meta.name} at ${selected?.label ?? 'not placed'}`}>
                 {columns.map(column => <div className={`studyCompareColumn${column.cardIds.includes(active.id) ? ' is-selected' : ''}`} key={column.value} aria-hidden="true">
@@ -95,7 +100,7 @@ export function StudyComparison({ study, recordings, cards, busy, onReplay, onPr
     <div className="studyCompare__selectionHeading"><span>{selection.cardIds.length} {selection.cardIds.length === 1 ? noun : `${noun}s`} to discuss</span>
       <button ref={chooseButton} type="button" className="btn btn--ghost btn--tiny" onClick={() => { setDraft(selection.cardIds); setChoosing(true); }}><Images aria-hidden="true" />Choose {noun}s</button>
     </div>
-    <div className="studyCompare__picks" aria-label="Discussion cards">
+    <div className="studyCompare__picks" role="group" aria-label="Discussion cards">
       {selection.cardIds.map(id => {
         const card = cardsById.get(id);
         return card ? <button type="button" key={id} className="studyComparePick" aria-pressed={active.id === id} aria-label={`Compare ${noun} ${card.meta.name}`}

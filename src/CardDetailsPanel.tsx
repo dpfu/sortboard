@@ -111,6 +111,20 @@ function parseTagsInput(value: string) {
     .filter(Boolean);
 }
 
+// Keep a trailing comma or space while typing the next tag.
+function TagInput({ tags, onTags, onBlur, ...props }: React.InputHTMLAttributes<HTMLInputElement> & {
+  tags: string[]; onTags: (tags: string[]) => void;
+}) {
+  const [draft, setDraft] = React.useState<string | null>(null);
+  return <input {...props} value={draft ?? tags.join(', ')}
+    onChange={event => {
+      const text = event.currentTarget.value;
+      setDraft(text);
+      onTags(parseTagsInput(text));
+    }}
+    onBlur={event => { setDraft(null); onBlur?.(event); }} />;
+}
+
 function formatCardKind(kind: CardData['kind']) {
   if (kind === 'image') return 'Image card';
   if (kind === 'video') return 'Video card';
@@ -396,11 +410,11 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
 
             <div className="detailsPanel__field">
               <label htmlFor="closed-target-tags">Allowed tags</label>
-              <input
+              <TagInput key={context.widget.id}
                 id="closed-target-tags"
                 placeholder="Separate tags with commas"
-                value={context.widget.allowedTags.join(', ')}
-                onChange={(event) => context.onUpdateAllowedTags(parseTagsInput(event.currentTarget.value))}
+                tags={context.widget.allowedTags}
+                onTags={context.onUpdateAllowedTags}
               />
             </div>
           </div>
@@ -580,12 +594,12 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
 
             <div className="detailsPanel__field">
               <label htmlFor="card-meta-tags">Tags</label>
-              <input
+              <TagInput key={context.card.id}
                 id="card-meta-tags"
                 placeholder="Separate tags with commas"
-                value={context.card.meta.tags.join(', ')}
+                tags={context.card.meta.tags}
                 {...cardMetaEditHandlers}
-                onChange={(event) => context.onUpdateMeta({ tags: parseTagsInput(event.currentTarget.value) })}
+                onTags={tags => context.onUpdateMeta({ tags })}
               />
             </div>
 

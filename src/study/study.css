@@ -117,13 +117,13 @@
 .sortBar--studyClean .sortBar__finish { font-size: 13px; }
 .sortBar--studyClean .sortBar__icon { position: relative; overflow: visible; }
 .sortBar--studyClean .sortBar__icon:focus-visible::after { content: attr(aria-label); position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); padding: 6px 9px; border: 1px solid #d5dfd7; border-radius: 6px; background: white; color: #354c3d; font-size: 12px; font-weight: 400; white-space: nowrap; pointer-events: none; }
-.studyBoard__prompt { position: absolute; display: flex; align-items: center; justify-content: center; margin: 0; padding: 0 20px; box-sizing: border-box; color: #263a2e; font-size: clamp(19px, 1.85vw, 24px); font-weight: 600; line-height: 1.35; text-align: center; letter-spacing: -.02em; }
+.studyBoard__prompt { position: absolute; display: flex; overflow: auto; overflow-wrap: anywhere; white-space: pre-line; align-items: safe center; justify-content: center; margin: 0; padding: 0 20px; box-sizing: border-box; color: #263a2e; font-size: 20px; font-weight: 600; line-height: 1.3; text-align: center; letter-spacing: -.02em; }
 .boardSurface--study .boardQSort__leftColumn > .boardSurface--presort { border: 0; border-radius: 12px; background: rgba(255,255,255,.65); box-shadow: none; }
 .boardSurface--study .boardQSort__distributionHeader.srOnly,
 .boardSurface--study .boardSurface__titleRow.srOnly { padding: 0; min-height: 0; }
-.boardSurface--study .widgetBucket__footer { height: 64px; padding: 8px 0 12px; flex-direction: column; justify-content: flex-start; gap: 8px; }
-.boardSurface--study .widgetBucket__label { font-size: 16px; font-weight: 600; }
-.studyBoard__anchor { color: #667b6d; font-size: 12px; line-height: 16px; min-height: 16px; font-weight: 400; text-align: center; white-space: nowrap; }
+.boardSurface--study.boardSurface--qsortGrid .widgetBucket__footer { padding: 6px 2px 8px; flex-direction: column; gap: 6px; justify-content: flex-start; overflow: auto; }
+.boardSurface--study .widgetBucket__label { font-size: 16px; font-weight: 600; line-height: 20px; }
+.studyBoard__anchor { color: #465e50; font-size: 12px; line-height: 16px; min-height: 16px; font-weight: 400; text-align: center; }
 .boardSurface--study .widgetBucket__slot { border-style: solid; border-color: #dce5de; background: rgba(255,255,255,.42); box-shadow: none; }
 .boardSurface--study .widgetBucket__slot.is-occupied { background: rgba(220,233,223,.38); border-color: #dce5de; }
 .boardSurface--study .widgetBucket.is-center { background: transparent; }
@@ -150,7 +150,7 @@
 .studySetup__anchors { display: flex; gap: 12px; margin-bottom: 16px; }
 .studySetup__anchors label { flex: 1; min-width: 0; }
 .studySetup__scale { width: 100%; border-spacing: 0 6px; table-layout: fixed; font-size: 13px; }
-.studySetup__scale th { text-align: left; font-weight: 500; color: #667b6d; }
+.studySetup__scale th { text-align: left; font-weight: 500; color: #465e50; }
 .studySetup__scale td { padding-right: 8px; }
 .studySetup label.studySetup__check { flex-direction: row; align-items: center; margin-bottom: 16px; }
 .studySetup details { margin-top: 20px; }
@@ -170,3 +170,16 @@
 .handoffDialog input { padding: 10px; border-radius: 6px; border: 1px solid #8a9b91; font: inherit; }
 .handoffDialog [role=alert] { color: #942d14; }
 .handoffDialog .handoffActions { justify-content: flex-end; }
+
+/* The same rules size the text measurement probe and the recorded grid. */
+.studyBoard__prompt > span { min-width: 0; }
+.boardSurface--study .widgetBucket__footer > div:not(.srOnly) { flex-shrink: 0; width: 100%; text-align: center; overflow-wrap: anywhere; white-space: pre-line; }
+.studyPage, .studyRoundResult > div, .studyCompareRound__score { overflow-wrap: anywhere; min-width: 0; }
+.studyCompareRound__score { max-width: 100%; }
+.studySetup__body { min-width: 0; }
+.studySetup__row, .studySetup__anchors, .studySetup footer { flex-wrap: wrap; }
+.studySetup__row label, .studySetup__anchors label { flex-basis: 110px; min-width: 0; }
+.studySetup__body :focus-visible, .studyPage :focus-visible, .studyHeader :focus-visible { outline: 2px solid #246448; outline-offset: 2px; }
+.sortBar--study:not(.sortBar--studyClean) .studySortPrompt { overflow-wrap: anywhere; overflow-y: auto; max-height: 56px; }
+.studyHeader > strong { min-width: 0; overflow-wrap: anywhere; max-height: 56px; overflow: auto; }
+.studyHeader > button { flex-shrink: 0; }

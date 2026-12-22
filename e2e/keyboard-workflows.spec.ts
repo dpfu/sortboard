@@ -144,8 +144,13 @@ test.describe('keyboard card workflows', () => {
     await page.getByRole('button', { name: 'Closed sort', exact: true }).click();
     const categorySetupSurface = page.locator('[data-testid^="surface-sink-"]').first();
     await categorySetupSurface.click();
-    await page.getByLabel('Allowed tags', { exact: true }).fill('required-tag');
-    await page.getByRole('button', { name: 'Start sorting', exact: true }).click();
+    const allowedTags = page.getByLabel('Allowed tags', { exact: true });
+    await allowedTags.fill('required-tag');
+    const start = page.getByRole('button', { name: 'Start sorting', exact: true });
+    await expect(start).toBeDisabled();
+    await expect(start).toHaveAccessibleDescription(/No category accepts/);
+    await allowedTags.fill('');
+    await start.click();
 
     const source = page.locator('[data-testid^="surface-work-area-"]');
     const category = page.locator('[data-testid^="surface-sink-"]').first();
@@ -155,24 +160,7 @@ test.describe('keyboard card workflows', () => {
     await expect(endButton).toBeDisabled();
 
     const firstCard = page.getByTestId(cardTestIds[0]);
-    await firstCard.focus();
     const validDirection = await directionBetween(source, category);
-    await page.keyboard.press(validDirection);
-    await expect(page.getByText('Recording · 0 actions', { exact: true })).toBeVisible();
-    await expect(source.locator('.boardSurface__count')).toHaveText('2');
-    await expect(category.locator('.boardSurface__count')).toHaveText('0');
-    await expect(page.locator('.boardCanvas > [role="status"]')).toContainText('cannot move to Category 1');
-
-    page.once('dialog', (dialog) => dialog.accept());
-    await page.getByRole('button', { name: 'Leave sorting', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Start sorting', exact: true })).toBeVisible();
-    await page.locator('[data-testid^="surface-sink-"]').first().click();
-    const allowedTags = page.getByLabel('Allowed tags', { exact: true });
-    await expect(allowedTags).toBeVisible();
-    await allowedTags.fill('');
-    await page.getByRole('button', { name: 'Start sorting', exact: true }).click();
-    await expect(source.locator('.boardSurface__count')).toHaveText('2');
-
     await firstCard.focus();
     await page.keyboard.press(oppositeDirection(validDirection));
     await expect(page.getByText('Recording · 0 actions', { exact: true })).toBeVisible();
@@ -302,4 +290,39 @@ test('does not redirect the next arrow key to a card that moved in the previous 
     };
   }));
   expect(moves).toEqual([first, next]);
+});
+
+test('keyboard placement skips incompatible categories and announces rejected moves', async ({ page }) => {
+  const [id] = await createTextCardProject(page, 1);
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('Closed sort');
+  const categories = page.locator('[data-testid^="surface-sink-"]');
+  const tags = page.getByLabel('Allowed tags', { exact: true });
+  if (!await tags.isVisible()) await categories.first().click();
+  await tags.fill('other');
+  await click('Add category');
+  await click('Start sorting');
+  await expect(page.getByTestId('recording-status')).toBeVisible();
+  await page.getByTestId(id).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(categories.locator('.boardSurface__count')).toHaveText(['0', '1']);
+  await expect(page.locator('.boardCanvas > [role="status"]')).toContainText('to Category 2');
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('[data-testid^="surface-work-area-"] .boardSurface__count')).toHaveText('1');
+  page.once('dialog', dialog => dialog.accept());
+  await click('Leave sorting');
+  await expect(page.getByRole('button', { name: 'Start sorting' })).toBeVisible();
+  await categories.first().click();
+  await tags.fill('');
+  await categories.last().press('Enter');
+  await tags.fill('other');
+  await click('Start sorting');
+  await expect(page.getByTestId('recording-status')).toBeVisible();
+  await page.getByTestId(id).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(categories.locator('.boardSurface__count')).toHaveText(['1', '0']);
+  await page.keyboard.press('ArrowRight');
+  await expect(page.locator('.boardCanvas > [role="status"]')).toContainText('cannot move to Category 2');
+  await expect(page.getByTestId('recording-status')).toContainText('1 action');
+  await expect(categories.locator('.boardSurface__count')).toHaveText(['1', '0']);
 });

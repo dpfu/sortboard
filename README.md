@@ -33,6 +33,8 @@ New projects and demos start sorting in full screen by default. Open **Display**
 
 **Open-sort navigation:** drag empty space to pan, or hold **Space** and drag over cards. Middle-button dragging also pans. In Setup, **Shift + drag** selects several cards; **Enter** selects a focused card. **Center board** restores the view. Panning is always available; zoom is optional. Drop cards onto one another to form a stack and double-click its label to name it. Group names and membership are included in the recording.
 
+Before starting a Closed sort, SortBoard checks whether all cards can be assigned at once. A category without tag restrictions accepts any card. Otherwise at least one tag must match, ignoring case. If the check fails, review **Tags**, **Allowed tags** and **Max cards**. Arrow keys prefer eligible categories in the chosen direction.
+
 In Closed sort and Pre-Sort, cards stay where you release them. Dropping inside an eligible category assigns the card; dropping on neutral board space keeps it unsorted. Other cards stay in place. Arrow keys choose an available position in the next area. The final Q-Sort stage uses fixed slots and image trays with stable positions. Drop onto an empty place to fill it; removing a card leaves that place empty. Dropping elsewhere in a column uses its first free place, and dropping onto an occupied place never displaces another card. Full columns reject a drop and return the card to its previous place. Smaller windows scroll vertically to keep images readable.
 
 Replay opens at the final result. **Go to start**, **Play recording**, and **Show result** control playback. **View** contains recorded-camera versus free-view navigation and display sizing. The recorded viewport remains fixed and is fitted into the current window.
@@ -43,6 +45,10 @@ Replay opens at the final result. **Go to start**, **Play recording**, and **Sho
 ## Guided studies
 
 Every Q-Sort uses the same task-based flow, including a single round. In Setup, choose **Q-Sort → Set up tasks and rounds**. Starting an unconfigured Q-Sort also opens this editor. Enter one or more tasks, name the scale ends and middle, and set the values and places. **Fit to cards** adjusts capacities to the current card count. New designs start with one round and no Pre-Sort. Pre-Sort is optional and can have two named groups; older templates retain their group labels when configured. A task round is a complete sort; Pre-Sort is a preparation step within each round. Exercise language and discussion questions are configurable; app controls remain English.
+
+In **Introduction and discussion**, type one question per line. Blank lines are ignored when saving. Clear a question list to omit those prompts.
+
+Odd scales have one middle label. Even scales have two end labels and no neutral position. A new four-position scale starts at −2, −1, +1, +2. You can edit values and labels independently. **Fit to cards** changes capacities while preserving your labels and values. Changing the number of positions creates a new scale.
 
 **Edit Q-Sort design** reopens the editor. **Study overview** opens the introduction as facilitator. Importing a prepared study opens it directly. **Start sorting** here keeps facilitator controls available for self-directed exercises.
 
@@ -148,6 +154,8 @@ Run the full browser suite with:
 ```bash
 npm run test:e2e:full
 ```
+
+The Pages workflow requires the full browser suite after the unit tests and build. Browser-specific exclusions are declared in the Playwright tests.
 
 ## Current limits
 

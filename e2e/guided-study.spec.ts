@@ -349,6 +349,8 @@ test('@smoke completes both guided rounds, preserves the first result, replays a
   await chooser.getByRole('button', { name: 'Include image 02', exact: true }).click();
   await chooser.getByRole('button', { name: 'Done', exact: true }).click();
   await expect(page.locator('.studyComparePick')).toHaveCount(3);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.getByRole('button', { name: 'Choose images', exact: true })).toBeFocused();
   expect((await storedStudy(page)).sessions.map((s: any) => s.recording)).toEqual(comparisonRecords);
   const downloading = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export study', exact: true }).click();
@@ -692,4 +694,143 @@ test('protects participant and review screens across reloads and alternate study
   }
   const recordings = JSON.parse(await zip.file('sessions.json')!.async('string'));
   expect(recordings[0].recording.events.map((e: any) => e.type)).toEqual(['pause', 'resume']);
+});
+
+test('keeps multiline questions and distinguishes even scales from a neutral midpoint', async ({ page }) => {
+  await loadStudy(page);
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('Workspace');
+  await click('Edit Q-Sort design');
+  const dialog = page.getByRole('dialog');
+  const questions = dialog.getByLabel(/Discussion questions/);
+  const comparison = dialog.getByLabel(/Comparison questions/);
+  await dialog.getByText('Introduction and discussion').click();
+  for (const field of [questions, comparison]) {
+    await field.fill('First?');
+    await field.press('Enter');
+    await field.press('Enter');
+    await field.pressSequentially('Second?');
+    await expect(field).toHaveValue('First?\n\nSecond?');
+  }
+  const positions = dialog.getByLabel('Scale positions', { exact: true });
+  await dialog.getByLabel('Middle label').fill('Neutral');
+  await positions.selectOption('4');
+  await expect(dialog.getByLabel('Middle label')).toHaveCount(0);
+  await positions.selectOption('5');
+  await expect(dialog.getByLabel('Middle label')).toHaveValue('Neutral');
+  await positions.selectOption('4');
+  const first = dialog.getByLabel('Value at position 1', { exact: true });
+  await first.fill('-1');
+  await click('Save design');
+  await expect(dialog.getByRole('alert')).toContainText('different value');
+  await first.fill('-2');
+  await click('Save design');
+  await expect(dialog).toHaveCount(0);
+  await page.reload();
+  await click('Workspace');
+  await click('Edit Q-Sort design');
+  await dialog.getByText('Introduction and discussion').click();
+  for (const field of [questions, comparison]) await expect(field).toHaveValue('First?\nSecond?');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await click('Start sorting');
+  await expect(page.locator('.widgetBucket__label')).toHaveText(['-2', '-1', '+1', '+2']);
+  await expect(page.locator('.studyBoard__anchor')).toHaveText(['Disagree', '', '', 'Agree']);
+  await expect(page.locator('.widgetBucket.is-center')).toHaveCount(0);
+  await expect(page.getByTestId('recording-status')).toBeVisible();
+  const design = (await storedStudy(page)).sessions[0].recording.studyRound.design;
+  expect(design.scale.map((s: { value: number }) => s.value)).toEqual([-2, -1, 1, 2]);
+  expect(design.discussionQuestions).toEqual(['First?', 'Second?']);
+  expect(design.comparisonQuestions).toEqual(['First?', 'Second?']);
+});
+
+test('wraps long tasks and scale labels and preserves the grid through reload and ZIP replay', async ({ page }, info) => {
+  test.setTimeout(60000);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await loadStudy(page);
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('Workspace');
+  await page.getByRole('button', { name: 'Edit Q-Sort design' }).first().click();
+  const prompt = 'Consider how each image could encourage action in the community. '.repeat(5).trim();
+  const left = 'Very unlikely to encourage any further action';
+  const right = 'Very likely to encourage people to take action';
+  await page.getByLabel('Task for round 1').fill(prompt);
+  await page.getByLabel('Left label').fill(left);
+  await page.getByLabel('Right label').fill(right);
+  await page.getByLabel('Label at position 3', { exact: true }).fill('AReallyLongLabelWithoutSpaces');
+  await click('Remove round 2');
+  await click('Save design');
+  const checkGeometry = async () => {
+    await expect(page.getByRole('heading', { name: prompt })).toBeVisible();
+    await expect(page.locator('.studyBoard__anchor').first()).toHaveText(left);
+    await expect(page.locator('.studyBoard__anchor').last()).toHaveText(right);
+    const geometry = await page.locator('.boardSurface--study').evaluate(surface => {
+      const title = surface.querySelector<HTMLElement>('.studyBoard__prompt')!;
+      const headers = [...surface.querySelectorAll<HTMLElement>('.widgetBucket__footer')];
+      const boxes = [title, ...headers, ...surface.querySelectorAll<HTMLElement>('.widgetBucket__label, .studyBoard__anchor')];
+      const slots = [...surface.querySelectorAll<HTMLElement>('.widgetBucket__slot')];
+      return {
+        overflow: boxes.filter(el => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)
+          .map(el => [el.className, el.textContent?.slice(0, 20), el.clientWidth, el.scrollWidth, el.clientHeight, el.scrollHeight]),
+        clear: headers.every(h => title.getBoundingClientRect().bottom <= h.getBoundingClientRect().top + 1 &&
+          h.getBoundingClientRect().bottom <= Math.min(...slots.map(s => s.getBoundingClientRect().top)) + 1),
+        positions: slots.map(s => [s.offsetLeft, s.offsetTop, s.offsetWidth, s.offsetHeight]),
+      };
+    });
+    expect(geometry.overflow).toEqual([]);
+    expect(geometry.clear).toBe(true);
+    expect(geometry.positions).toHaveLength(12);
+    return geometry.positions;
+  };
+  await checkGeometry();
+  await click('Start sorting');
+  await expect(page.getByTestId('recording-status')).toBeVisible();
+  const live = await checkGeometry();
+  await page.screenshot({ path: info.outputPath('long-labels.png') });
+  await page.reload();
+  await click('Resume round 1');
+  expect(await checkGeometry()).toEqual(live);
+  await rankAll(page, false);
+  await click('Finish round');
+  const downloading = page.waitForEvent('download');
+  await click('Export study');
+  const file = await (await downloading).path();
+  const zip = await JSZip.loadAsync(await fs.readFile(file));
+  const { studyTextLayout } = JSON.parse(await zip.file('sessions.json')!.async('string'))[0].recording;
+  expect(studyTextLayout.promptHeight).toBeGreaterThan(72);
+  expect(studyTextLayout.headerHeight).toBeGreaterThan(64);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await click('Workspace');
+  await page.getByTestId('project-import-input').setInputFiles(file);
+  await expect.poll(async () => (await storedStudy(page)).projects.length).toBe(2);
+  await page.getByRole('button', { name: /Replay round 1/ }).click();
+  expect(await checkGeometry()).toEqual(live);
+  await expect(page.locator('.widgetBucket__slot.is-occupied')).toHaveCount(12);
+});
+
+test('blocks a Closed sort with impossible tags and allows a matching tag typed after a comma', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: /Start with a blank/ }).click();
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await click('Text card');
+  const card = page.locator('[data-testid^="card-"]').first();
+  await card.click();
+  await page.getByLabel('Tags', { exact: true }).fill('landscape');
+  await click('Closed sort');
+  const tags = page.getByLabel('Allowed tags', { exact: true });
+  if (!await tags.isVisible()) await page.locator('[data-testid^="surface-sink-"]').first().press('Enter');
+  await tags.fill('urban');
+  const start = page.getByRole('button', { name: 'Start sorting', exact: true });
+  await expect(start).toBeDisabled();
+  await expect(start).toHaveAccessibleDescription(/No category accepts/);
+  await expect.poll(async () => (await storedStudy(page)).sessions.length).toBe(0);
+  await tags.pressSequentially(', Landscape');
+  await expect(tags).toHaveValue('urban, Landscape');
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(page.getByTestId('recording-status')).toBeVisible();
+  await card.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Finish sorting' })).toBeEnabled();
 });

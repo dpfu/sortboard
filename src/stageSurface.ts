@@ -1,10 +1,12 @@
 import type {
   BoardWidgetData,
   CardData,
+  CategoryWidgetData,
   Mode,
   PreSortWidgetData,
   SortStageKind,
   SortWorkflowData,
+  StudyTextLayout,
 } from './types';
 import { clamp } from './utils';
 import {
@@ -63,6 +65,7 @@ export type SinkSurfaceView = BaseSurfaceView & {
   zoneId: string;
   title: string;
   count: number;
+  category?: CategoryWidgetData;
   capacityLabel?: string;
   placeholderLabel?: string;
   state?: WidgetDropState;
@@ -170,8 +173,11 @@ function activeDropState(
   return activeDrop.state;
 }
 
-function getViewportSize(viewport: { width: number; height: number } | undefined) {
+export type SurfaceViewport = { width: number; height: number; studyTextLayout?: StudyTextLayout };
+
+function getViewportSize(viewport: SurfaceViewport | undefined) {
   return {
+    studyTextLayout: viewport?.studyTextLayout,
     width: Math.max(720, Math.round(viewport?.width || 1200)),
     height: Math.max(520, Math.round(viewport?.height || 800)),
   };
@@ -277,6 +283,7 @@ function buildLegacyClosedOrPreSortScene(
         w: sinkColumn.w,
         h: sinkH,
         title: category.title,
+        category,
         count,
         capacityLabel: category.capacityMode === 'limited' ? `${count} / ${category.capacity ?? 1}` : undefined,
         placeholderLabel: 'Drop here',
@@ -473,7 +480,7 @@ function buildQSortScene(
       slots,
       columnHeight: bucketH,
       baselineY,
-      isCenter: Math.abs(index - center) <= 0.5,
+      isCenter: index === center,
       isExtreme: index === 0 || index === qsortWidget.buckets.length - 1,
       state: activeDropState(activeDrop, qsortWidget.id, bucket.id),
     } satisfies QSortBucketSurfaceView;
@@ -511,12 +518,18 @@ function buildQSortScene(
 }
 
 // Earlier recordings retain the shelf layout and its original card geometry.
+export function studyGridWidths(viewportWidth: number, count: number) {
+  const width = Math.max(672, Math.round(viewportWidth) - 48);
+  const bucketW = Math.floor((width - QSORT_BUCKET_GAP * (count - 1)) / count);
+  return { width, bucketW };
+}
+
 function buildQSortGridScene(
   scene: StageSurfaceScene,
   workflow: SortWorkflowData,
   cards: CardData[],
   mode: Mode,
-  viewport: { width: number; height: number },
+  viewport: SurfaceViewport,
   layoutVersion: 3 | 4 = 3
 ): StageSurfaceScene {
   const surface = scene.surfaces.find((entry): entry is QSortCanvasSurfaceView => entry.kind === 'qsort-stage');
@@ -526,7 +539,7 @@ function buildQSortGridScene(
   const singleTray = surface.lanes.length === 1;
   const cleanStudy = layoutVersion === 4;
   const top = mode === 'setup' ? 20 : cleanStudy ? 80 : singleTray ? 124 : 84;
-  const width = Math.max(672, viewport.width - pad * 2);
+  const { width, bucketW } = studyGridWidths(viewport.width, surface.buckets.length);
   const laneW = Math.floor((width - QSORT_LANE_GAP * (surface.lanes.length - 1)) / surface.lanes.length);
   const columns = Math.max(1, Math.min(cleanStudy ? cards.length || 1 : Infinity, Math.floor((laneW - 24 + gap) / 92)));
   const cellW = Math.floor((laneW - 24 - gap * (columns - 1)) / columns);
@@ -549,12 +562,11 @@ function buildQSortGridScene(
     ...lane, x: pad + index * (laneW + QSORT_LANE_GAP), y: leftColumnRect.y, w: laneW, h: trayH,
     grid: { columns, cellW, cellH, cardIds: lanePools[index], topInset: trayTopInset },
   }));
-  const promptRect = cleanStudy ? { x: pad, y: leftColumnRect.y + trayH + 20, w: width, h: 72 } : undefined;
+  const promptRect = cleanStudy ? { x: pad, y: leftColumnRect.y + trayH + 20, w: width, h: viewport.studyTextLayout?.promptHeight ?? 72 } : undefined;
   const distributionY = promptRect ? promptRect.y + promptRect.h : leftColumnRect.y + trayH + 20;
   const maxCapacity = Math.max(1, ...surface.buckets.map(bucket => bucket.capacity));
-  const bucketW = Math.floor((width - QSORT_BUCKET_GAP * (surface.buckets.length - 1)) / surface.buckets.length);
   const headerH = cleanStudy ? 0 : 44;
-  const bucketHeaderH = cleanStudy ? 64 : 48;
+  const bucketHeaderH = cleanStudy ? viewport.studyTextLayout?.headerHeight ?? 64 : 48;
   const slotH = clamp(Math.floor((viewport.height - distributionY - headerH - bucketHeaderH - pad - gap * (maxCapacity - 1)) / maxCapacity), singleTray ? 64 : 88, 112);
   const bucketY = distributionY + headerH;
   const buckets = surface.buckets.map((bucket, index) => {
@@ -583,7 +595,7 @@ export function buildStageSurfaceScene(
   cards: CardData[],
   selectedWidgetId: string | null,
   mode: Mode,
-  viewportInput: { width: number; height: number },
+  viewportInput: SurfaceViewport,
   activeDrop?: { widgetId: string; zoneId: string; state: WidgetDropState } | null,
   layoutVersion: 1 | 2 | 3 | 4 = 3
 ): StageSurfaceScene {
@@ -755,7 +767,7 @@ export function reflowCardsForStage(
   workflow: SortWorkflowData,
   stageId: string,
   getBounds: (card: CardData) => CardBounds,
-  viewportInput: { width: number; height: number },
+  viewportInput: SurfaceViewport,
   mode: Mode,
   layoutVersion: 1 | 2 | 3 | 4 = 3
 ) {

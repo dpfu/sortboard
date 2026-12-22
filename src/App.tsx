@@ -1,5 +1,11 @@
+import { measureStudyText, useStudyPreviewLayout } from './study/layout';
+import { useReplayScene } from './useReplayScene';
+import { countLabel, sortSetupIssue } from './sortSetup';
+import { fallbackCardNameForKind, toPersistedCards, toPersistedStacks, toPersistedWorkflow, sanitizeRecording, resolveRuntimeWorkflowState } from './boardSnapshot';
+import { bootstrapProjectsOnce } from './projectBootstrap';
+import { stagePendingCardMetaEdit, readPendingCardMetaEdit, clearPendingCardMetaEdit } from './cardEditJournal';
 import { HandoffDialog, type HandoffAction, type Handoff } from './study/Handoff';
-import { persistGetHandoff, persistHandoff } from './persist';
+import { persistHandoff } from './persist';
 import { journalRecording, recoverRecording, clearRecordingJournal } from './recordingJournal';
 import { sampleDrag, eventLabels } from './recordingEvents';
 import type { RecordingEvent } from './types';
@@ -73,7 +79,6 @@ import {
   persistGarbageCollectUnreferencedAssets,
   persistDeleteProject,
   persistExportProjectZip,
-  persistGetActiveProjectId,
   persistGetAsset,
   persistGetBoard,
   persistGetSetupUndo,
@@ -90,7 +95,6 @@ import {
   type BoardId,
   type PersistedBoardV1,
   type PersistedSessionV1,
-  type PersistedStackV1,
   type PersistedProjectV1,
   type SetupSnapshotV1,
 } from './persist';
@@ -108,7 +112,6 @@ import {
   getSeedSourceWidget,
   getSourceWidget,
   getTemplateLabel,
-  isWorkflowConfiguredForSorting,
   patchWorkflowWidget,
   removeWidgetFromWorkflow,
   WIDGET_ZONE_CONTENT,
@@ -135,6 +138,7 @@ import {
   getSurfaceCardDimensions,
   reflowCardsForStage as reflowStageSurfaceCards,
   type StageSurfaceScene,
+  type SurfaceViewport,
 } from './stageSurface';
 import {
   addCardsToStack,
@@ -161,70 +165,6 @@ const DEFAULT_CARD_LAYOUT_MODE: CardLayoutMode = 'as-is';
 const DEFAULT_STACK_SORT_KEY: StackSortKey = 'name';
 const STACK_SPLIT_OFFSET_PX = 32;
 const SETUP_DETAILS_DRAWER_MEDIA_QUERY = '(max-width: 1120px)';
-// A same-tab reload can interrupt an in-flight IndexedDB write. Journal only
-// the active metadata edit synchronously; media blobs remain in IndexedDB.
-const PENDING_CARD_META_EDIT_KEY = 'sortboard.pending-card-meta-edit.v1';
-
-type PendingCardMetaEditV1 = {
-  version: 1;
-  boardId: string;
-  cardId: string;
-  updatedAt: number;
-  meta: CardMetadataV1;
-};
-
-function stagePendingCardMetaEdit(edit: Omit<PendingCardMetaEditV1, 'version'>) {
-  try {
-    const serialized = JSON.stringify({ version: 1, ...edit } satisfies PendingCardMetaEditV1);
-    window.sessionStorage.setItem(PENDING_CARD_META_EDIT_KEY, serialized);
-    return serialized;
-  } catch {
-    return null;
-  }
-}
-
-function readPendingCardMetaEdit(boardId: string) {
-  try {
-    const serialized = window.sessionStorage.getItem(PENDING_CARD_META_EDIT_KEY);
-    if (!serialized) return null;
-    const pending = JSON.parse(serialized) as Partial<PendingCardMetaEditV1>;
-    if (
-      pending.version !== 1 ||
-      pending.boardId !== boardId ||
-      typeof pending.cardId !== 'string' ||
-      typeof pending.updatedAt !== 'number' ||
-      !pending.meta ||
-      typeof pending.meta.name !== 'string' ||
-      typeof pending.meta.notes !== 'string' ||
-      !Array.isArray(pending.meta.tags)
-    ) {
-      return null;
-    }
-    return { serialized, edit: pending as PendingCardMetaEditV1 };
-  } catch {
-    return null;
-  }
-}
-
-function clearPendingCardMetaEdit(serialized: string) {
-  try {
-    if (window.sessionStorage.getItem(PENDING_CARD_META_EDIT_KEY) === serialized) {
-      window.sessionStorage.removeItem(PENDING_CARD_META_EDIT_KEY);
-    }
-  } catch {
-    // IndexedDB remains the primary store when session storage is unavailable.
-  }
-}
-
-type ProjectBootstrapResult = {
-  handoff: Handoff | null;
-  projects: PersistedProjectV1[];
-  activeProjectId: string | null;
-  firstVisit: boolean;
-};
-
-let projectBootstrapPromise: Promise<ProjectBootstrapResult> | null = null;
-
 type SessionItem = { id: string; updatedAt: number; recording: RecordingSession };
 type ReplayViewState = {
   recording: RecordingSession;
@@ -387,16 +327,6 @@ function defaultVideoMeta(
   });
 }
 
-function fallbackCardNameForKind(kind: CardData['kind'], index: number) {
-  if (kind === 'text') return `Card ${index + 1}`;
-  if (kind === 'video') return `Video ${index + 1}`;
-  return `Image ${index + 1}`;
-}
-
-function countLabel(count: number, singular: string, plural = `${singular}s`) {
-  return `${count} ${count === 1 ? singular : plural}`;
-}
-
 function countRecordedViewChanges(track: RecordingSession['cameraTrack']) {
   if (!track || track.length <= 1) return 0;
   let count = 0;
@@ -476,84 +406,6 @@ function nextCreatedAt(index = 0) {
   return Date.now() + index;
 }
 
-function toPersistedCards(cards: CardData[]) {
-  return cards.map((c, index) => ({
-    id: c.id,
-    kind: c.kind,
-    createdAt: c.createdAt,
-    sizeScale: normalizeCardSizeScale(c.sizeScale),
-    stackId: c.stackId,
-    stackOrder: c.stackOrder,
-    widgetAssignments: c.widgetAssignments,
-    meta: normalizeCardMetadata(c.meta, fallbackCardNameForKind(c.kind, index), c.kind),
-    x: c.x,
-    y: c.y,
-    z: c.z,
-    assetId: c.kind === 'image' || c.kind === 'video' ? c.assetId : undefined,
-    posterAssetId: c.kind === 'video' ? c.posterAssetId : undefined,
-  }));
-}
-
-function toPersistedStacks(stacks: StackData[]): PersistedStackV1[] {
-  return stacks.map((stack) => ({
-    id: stack.id,
-    name: stack.name,
-    createdAt: stack.createdAt,
-  }));
-}
-
-function toPersistedWorkflow(workflow: SortWorkflowData): SortWorkflowData {
-  return {
-    templateId: workflow.templateId,
-    stages: workflow.stages.map((stage) => ({ ...stage })) as SortWorkflowData['stages'],
-    widgets: workflow.widgets.map((widget) => ({ ...widget })) as BoardWidgetData[],
-  };
-}
-
-function sanitizeRecording(recording: RecordingSession): RecordingSession {
-  return {
-    ...recording,
-    version: 5,
-    workflowAtStart: toPersistedWorkflow(recording.workflowAtStart),
-    cameraTrack: recording.cameraTrack?.map((frame) => ({ ...frame })),
-    cardsAtStart: toPersistedCards(recording.cardsAtStart).map((card) => ({
-      ...card,
-      src: undefined,
-      posterSrc: undefined,
-    })),
-  };
-}
-
-function resolveRuntimeWorkflowState(
-  sortConfig: SortConfig,
-  workflow: SortWorkflowData,
-  activeStageId: string | null | undefined,
-  cards: CardData[]
-) {
-  const nextWorkflow = toPersistedWorkflow(workflow);
-  if (sortConfig.type === 'open') {
-    return {
-      workflow: nextWorkflow,
-      activeStageId: null,
-      cards,
-    };
-  }
-
-  const nextStageId = activeStageId || getDefaultActiveStageId(nextWorkflow);
-  let nextCards = cards;
-
-  const seedSource = getSeedSourceWidget(nextWorkflow, nextStageId);
-  if (seedSource) {
-    nextCards = assignUnassignedCardsToWidgetZone(nextCards, seedSource.stageId, seedSource.widget.id, WIDGET_ZONE_CONTENT);
-  }
-
-  return {
-    workflow: nextWorkflow,
-    activeStageId: nextStageId,
-    cards: nextCards,
-  };
-}
-
 function sanitizeFileName(name: string) {
   const base = name.trim() || 'project';
   return base.replace(/[^a-z0-9-_ ]/gi, '_').replace(/\s+/g, '-').toLowerCase();
@@ -565,31 +417,6 @@ async function readAspectRatioFromBlob(blob: Blob): Promise<number | undefined> 
 
 function clampCardWidth(width: number) {
   return clamp(Math.round(width), CARD_W_MIN, CARD_W_MAX);
-}
-
-function bootstrapProjectsOnce() {
-  if (!projectBootstrapPromise) {
-    projectBootstrapPromise = (async () => {
-      const listed = await persistListProjects();
-      const firstVisit = listed.length === 0;
-
-      const handoff = await persistGetHandoff();
-      if (handoff && !listed.some(p => p.id === handoff.projectId && p.study)) throw new Error('Missing handover study.');
-      let active = handoff?.projectId ?? await persistGetActiveProjectId();
-      if (!active || !listed.some((p) => p.id === active)) {
-        active = listed[0]?.id || null;
-        if (active) {
-          await persistSetActiveProjectId(active);
-        }
-      }
-
-      return { projects: listed, activeProjectId: active, firstVisit, handoff };
-    })().finally(() => {
-      projectBootstrapPromise = null;
-    });
-  }
-
-  return projectBootstrapPromise;
 }
 
 export default function App() {
@@ -1455,14 +1282,16 @@ export default function App() {
     [boardSize.height, boardSize.width]
   );
 
+  const previewLayout = useStudyPreviewLayout(mode === 'setup' ? guidedStudy : undefined, boardViewport.width);
   const surfaceViewport = React.useMemo(() => mode === 'sort' && recordingSession
-    ? { width: recordingSession.boardW, height: recordingSession.boardH }
-    : boardViewport, [mode, recordingSession?.boardW, recordingSession?.boardH, boardViewport]);
+    ? { width: recordingSession.boardW, height: recordingSession.boardH, studyTextLayout: recordingSession.studyTextLayout }
+    : { ...boardViewport, studyTextLayout: previewLayout },
+    [mode, recordingSession?.boardW, recordingSession?.boardH, recordingSession?.studyTextLayout, boardViewport, previewLayout]);
 
   const currentSurfaceLayoutVersion = mode === 'sort' ? recordingSession?.surfaceLayoutVersion || 1 : sortConfig.type === 'qsort' ? 4 : 3;
 
   const reflowCardsForStage = React.useCallback(
-    (nextCards: CardData[], nextWorkflow: SortWorkflowData, stageId: string, nextMode = modeRef.current, viewport = surfaceViewport, layoutVersion?: 1 | 2 | 3 | 4) => {
+    (nextCards: CardData[], nextWorkflow: SortWorkflowData, stageId: string, nextMode = modeRef.current, viewport: SurfaceViewport = surfaceViewport, layoutVersion?: 1 | 2 | 3 | 4) => {
       const isQSortStage = nextWorkflow.stages.find((stage) => stage.id === stageId)?.kind === 'qsort';
       return reflowStageSurfaceCards(
         nextCards,
@@ -2999,9 +2828,11 @@ export default function App() {
         const prepared = prepareStudyRound(guidedStudy, cardsRef.current, viewport.width, viewport.height);
         stageId = prepared.activeStageId;
         nextWorkflow = prepared.workflow;
-        nextCards = reflowCardsForStage(prepared.cards, nextWorkflow, stageId, 'sort', viewport, 4);
+        const studyTextLayout = measureStudyText(guidedStudy, guidedStudy.rounds[roundIndex].prompt, viewport.width);
+        nextCards = reflowCardsForStage(prepared.cards, nextWorkflow, stageId, 'sort', { ...viewport, studyTextLayout }, 4);
         session = createFreshSortingSession(nextCards, nextWorkflow, stageId, []);
         session.surfaceLayoutVersion = 4;
+        session.studyTextLayout = studyTextLayout;
         session.studyRound = { ...guidedStudy.rounds[roundIndex], design: normalizeStudy(guidedStudy) };
         const snapshot = buildImmediateBoardSnapshot();
         if (!snapshot) throw new Error('The study has not finished loading.');
@@ -3275,7 +3106,7 @@ export default function App() {
               cardsRef.current,
               selectedWidgetId,
               modeRef.current,
-              modeRef.current === 'sort' && recordingSession ? { width: recordingSession.boardW, height: recordingSession.boardH } : viewport,
+              surfaceViewport,
               null, currentSurfaceLayoutVersion
             )
           : null;
@@ -3286,7 +3117,7 @@ export default function App() {
         cardH: h,
       });
     },
-    [boardSize.height, boardSize.width, recordingSession, selectedWidgetId, sortConfig.type, currentSurfaceLayoutVersion]
+    [boardSize.height, boardSize.width, recordingSession, selectedWidgetId, sortConfig.type, currentSurfaceLayoutVersion, surfaceViewport]
   );
 
   const resolveCardPlacement = React.useCallback(
@@ -4837,55 +4668,11 @@ export default function App() {
     );
     setSortViewScale(clampBoardZoom(fitScale));
   }, [boardSize.height, boardSize.width, recordingSession]);
-  const replayFallbackCamera = React.useMemo(
-    () =>
-      replayRecording
-        ? defaultCameraView(replayRecording.boardW, replayRecording.boardH)
-        : defaultCameraView(1200, 800),
-    [replayRecording]
-  );
-  const replayRecordedCamera = React.useMemo(
-    () => cameraAt(replayIndex?.cameraTrack, replayTimeMs, replayFallbackCamera),
-    [replayFallbackCamera, replayIndex, replayTimeMs]
-  );
-  const replayCamera = replayViewMode === 'recorded' ? replayRecordedCamera : replayFreeCamera;
-  const replayViewport = React.useMemo(
-    () => ({
-      width: Math.max(1, Math.round(replayRecordedCamera.viewportW)),
-      height: Math.max(1, Math.round(replayRecordedCamera.viewportH)),
-    }),
-    [replayRecordedCamera.viewportH, replayRecordedCamera.viewportW]
-  );
-  const replayWorldSize = React.useMemo(
-    () =>
-      replayRecording?.sortConfig.type === 'open'
-        ? { width: replayRecording.boardW, height: replayRecording.boardH }
-        : undefined,
-    [replayRecording]
-  );
-  const replayPresentationScale = React.useMemo(() => {
-    if (replayPresentationMode === 'actual' || replayBoardHostSize.width <= 0 || replayBoardHostSize.height <= 0) {
-      return 1;
-    }
-    return Math.max(
-      0.1,
-      Math.min(
-        1,
-        Math.max(1, replayBoardHostSize.width - 32) / replayViewport.width,
-        Math.max(1, replayBoardHostSize.height - 32) / replayViewport.height
-      )
-    );
-  }, [replayBoardHostSize.height, replayBoardHostSize.width, replayPresentationMode, replayViewport]);
-  const replayFrameSize = React.useMemo(
-    () => ({
-      width: Math.round(replayViewport.width * replayPresentationScale),
-      height: Math.round(replayViewport.height * replayPresentationScale),
-    }),
-    [replayPresentationScale, replayViewport]
-  );
-  const hasReplayActivity =
-    !!replayRecording &&
-    (!!replayRecording.events?.length || replayRecording.segments.length > 0 || (replayRecording.cameraTrack?.length || 0) > 1 || (replayRecording.stackTrack?.length || 0) > 1);
+  const {
+    replayRecordedCamera, replayCamera, replayViewport, replayWorldSize, replayPresentationScale,
+    replayFrameSize, hasReplayActivity, replayVisibleCards, replaySurfaceScene, replayClusterMarkers,
+    replayActivityMarkers, replayLiftedCardIds, replayStackBadges
+  } = useReplayScene(replayRecording, replayIndex, replayTimeMs, replayViewMode, replayFreeCamera, replayPresentationMode, replayBoardHostSize);
   const handleReplayFreeZoomChange = React.useCallback((scale: number) => {
     setReplayFreeCamera((current) => ({ ...current, scale: clampBoardZoom(scale) }));
   }, []);
@@ -4917,64 +4704,6 @@ export default function App() {
     if (document.fullscreenElement === target) void fullscreen.exit(target);
     else void fullscreen.enter(target);
   }, [fullscreen.enter, fullscreen.exit]);
-  const replayWorkflow = React.useMemo(() => {
-    if (!replayRecording) return null;
-    return toPersistedWorkflow(replayRecording.workflowAtStart);
-  }, [replayRecording]);
-  const replayActiveStageId = React.useMemo(
-    () => (replayRecording && replayIndex ? replayStageIdAt(replayRecording, replayIndex, replayTimeMs) : null),
-    [replayIndex, replayRecording, replayTimeMs]
-  );
-  const replayCards = React.useMemo(
-    () =>
-      replayRecording && replayIndex
-        ? replayCardsAt(replayRecording, replayIndex, replayTimeMs)
-        : [],
-    [replayIndex, replayRecording, replayTimeMs]
-  );
-  const replayHasWidgetWorkflow =
-    !!replayRecording &&
-    !!replayWorkflow &&
-    replayRecording.sortConfig.type !== 'open' &&
-    replayWorkflow.templateId === replayRecording.sortConfig.type;
-  const replayVisibleCards = React.useMemo(
-    () =>
-      replayHasWidgetWorkflow && replayWorkflow && replayActiveStageId
-        ? visibleCardsForStage(replayCards, replayWorkflow, replayActiveStageId)
-        : replayCards,
-    [replayActiveStageId, replayCards, replayHasWidgetWorkflow, replayWorkflow]
-  );
-  const replaySurfaceScene = React.useMemo<StageSurfaceScene | null>(
-    () =>
-      replayHasWidgetWorkflow && replayWorkflow && replayActiveStageId
-        ? buildStageSurfaceScene(
-            replayWorkflow,
-            replayActiveStageId,
-            replayCards,
-            null,
-            'sort',
-            replayViewport,
-            null,
-            replayRecording?.surfaceLayoutVersion || 1
-          )
-        : null,
-    [replayActiveStageId, replayCards, replayHasWidgetWorkflow, replayViewport, replayWorkflow, replayRecording?.surfaceLayoutVersion]
-  );
-  const replayClusterMarkers = React.useMemo(() => replayIndex?.markers || [], [replayIndex]);
-  const replayActivityMarkers = React.useMemo(
-    () => replayClusterMarkers.filter((marker) => marker.score >= 6),
-    [replayClusterMarkers]
-  );
-  const replayLiftedCardIds = React.useMemo(() => {
-    if (!replayIndex) return [];
-    const lifted = new Set<string>();
-    for (const segment of replayIndex.segments) {
-      if (segment.type !== 'drag' || replayTimeMs < segment.t0 || replayTimeMs >= segment.t1) continue;
-      lifted.add(segment.cardId);
-      for (const member of segment.groupMembers || []) lifted.add(member.cardId);
-    }
-    return [...lifted];
-  }, [replayIndex, replayTimeMs]);
   const ignoreReplayInteraction = React.useCallback(() => undefined, []);
   const canUndoSetup = mode === 'setup' && !materialLocked && (!guidedStudy || showStudyWorkspace) && !projectInteractionDisabled && !!activeProjectId && setupUndoPast.length > 0;
   const canAdjustCardSize =
@@ -5025,9 +4754,6 @@ export default function App() {
     () => mode === 'end' || sortConfig.type !== 'open' || !stacksEnabled ? [] : buildStackBadges(cards, stacks, cardWidth, cardLayoutMode, selectedStackId),
     [cards, stacks, cardWidth, cardLayoutMode, mode, selectedStackId, sortConfig.type, stacksEnabled]
   );
-  const replayStackBadges = React.useMemo(() => replayRecording?.sortConfig.type === 'open'
-    ? buildStackBadges(replayCards, stackFrameAt(replayRecording.stackTrack, replayTimeMs)?.stacks || [], replayRecording.cardW, replayRecording.cardLayoutModeAtStart)
-    : [], [replayCards, replayRecording, replayTimeMs]);
   const detailsPanelContext = React.useMemo<DetailsPanelContext>(() => {
     if (sortConfig.type === 'closed' && selectedWidget) {
       if (selectedWidget.kind === 'category') {
@@ -5237,31 +4963,9 @@ export default function App() {
     [closedCategoryWidgets.length, sortConfig.type]
   );
   const canAddClosedTarget = closedTargetCount < 5;
-  const workflowConfiguredForSorting = isWorkflowConfiguredForSorting(workflow, sortConfig.type);
-  const qSortSetupCapacity = React.useMemo(() => {
-    if (sortConfig.type !== 'qsort') return null;
-    const qSortStage = workflow.stages.find((stage) => stage.kind === 'qsort');
-    const qSortWidget = getQSortWidget(workflow, qSortStage?.id);
-    return qSortWidget ? qSortWidget.buckets.reduce((sum, bucket) => sum + bucket.capacity, 0) : null;
-  }, [sortConfig.type, workflow]);
-  const closedSetupCapacity = React.useMemo(() => {
-    if (sortConfig.type !== 'closed' || closedCategoryWidgets.some((widget) => widget.capacityMode === 'unlimited')) {
-      return null;
-    }
-    return closedCategoryWidgets.reduce((sum, widget) => sum + (widget.capacity || 0), 0);
-  }, [closedCategoryWidgets, sortConfig.type]);
-  const sortingSetupIssue = materialIssue || (
-    cards.length === 0
-      ? 'Add at least one card to begin.'
-      : !workflowConfiguredForSorting
-        ? sortConfig.type === 'closed'
-          ? 'Add at least one category before starting.'
-          : 'Finish configuring this sort before starting.'
-        : qSortSetupCapacity != null && (guidedStudy ? guidedStudy.scale.reduce((sum, s) => sum + s.capacity, 0) !== cards.length : qSortSetupCapacity < cards.length)
-          ? `The distribution has ${countLabel(qSortSetupCapacity, 'place')} for ${countLabel(cards.length, 'card')}. Open the Q-Sort design editor and fit the distribution.`
-          : closedSetupCapacity != null && closedSetupCapacity < cards.length
-            ? `The categories have ${countLabel(closedSetupCapacity, 'place')} for ${countLabel(cards.length, 'card')}. Increase a capacity before starting.`
-            : null);
+  const sortingSetupIssue = React.useMemo(() => mode === 'sort' ? null : materialIssue || sortSetupIssue(
+    cards, workflow, sortConfig.type, guidedStudy?.scale.reduce((sum, position) => sum + position.capacity, 0)
+  ), [cards, workflow, sortConfig.type, guidedStudy, materialIssue, mode]);
   const canStartSorting =
     !!activeProjectId &&
     isProjectHydrated &&
@@ -5321,7 +5025,7 @@ export default function App() {
         ? 'Distribution complete.'
         : 'All cards placed.';
   React.useEffect(() => {
-    if (mode !== 'setup' || showDemoProjects || isFirstVisit) return;
+    if (mode !== 'setup' || showDemoProjects || showStudySetup || isFirstVisit) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
@@ -5335,7 +5039,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [canUndoSetup, isFirstVisit, mode, showDemoProjects, undoSetup]);
+  }, [canUndoSetup, isFirstVisit, mode, showDemoProjects, showStudySetup, undoSetup]);
 
   const renderProjectControls = () => (
     <div className="projectTools projectTools--compact">
@@ -5496,16 +5200,12 @@ export default function App() {
             {resumable && <div className="panel__top">
               <strong>Unfinished recording</strong>
               <p className="hint">{countLabel(resumable.segments.length, 'action')} saved. Starting a new sort keeps this recording.</p>
-              <button className="btn" disabled={projectInteractionDisabled}
+              <button className="btn" disabled={!canStartSorting}
                 onClick={() => startSortingWorkflow(resumable)}>Resume sorting</button>
             </div>}
-            {sortingSetupIssue ? <div className="panel__top">
-              {sortingSetupIssue ? (
-                <div className="actionHint" id="sorting-setup-issue" role="status">
-                  {sortingSetupIssue}
-                </div>
-              ) : null}
-            </div> : null}
+            {sortingSetupIssue && <div className="panel__top">
+              <div className="actionHint" id="sorting-setup-issue" role="status">{sortingSetupIssue}</div>
+            </div>}
 
             <div className="panel__section">
               <div className="sectionTitle">Cards<span className="sectionCount">{cards.length}</span></div>
@@ -5516,7 +5216,7 @@ export default function App() {
                 <button className="btn btn--ghost" disabled={projectInteractionDisabled || !!materialIssue}
                   onClick={() => void newStudyParticipant(true)}>Create editable copy</button>
               </> : <>
-              <div
+              <button type="button"
                 className="dropzone"
                 onDragOver={(e) => {
                   const hasFiles = Array.from(e.dataTransfer.types).includes('Files');
@@ -5530,36 +5230,28 @@ export default function App() {
                   const files = Array.from(e.dataTransfer.files || []).filter(isSupportedMediaFile);
                   if (files.length > 0) addLocalMedia(files);
                 }}
-                role="button"
-                tabIndex={0}
                 onClick={() => fileInputRef.current?.click()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
               >
-                <ImagePlus className="dropzone__icon" />
-                <div className="dropzone__title">Add images or videos</div>
-                <div className="dropzone__sub">Choose files or drop them here.</div>
-                <input
-                  ref={fileInputRef}
-                  data-testid="media-input"
-                  className="srOnly"
-                  aria-hidden="true"
-                  tabIndex={-1}
-                  type="file"
-                  accept={SUPPORTED_MEDIA_ACCEPT}
-                  multiple
-                  onChange={(e) => {
-                    const files = Array.from(e.target.files || []).filter(isSupportedMediaFile);
-                    if (files.length) addLocalMedia(files);
-                    // reset input so selecting same file again triggers change
-                    e.currentTarget.value = '';
-                  }}
-                />
-              </div>
+                <ImagePlus className="dropzone__icon" aria-hidden="true" />
+                <span className="dropzone__title">Add images or videos</span>
+                <span className="dropzone__sub">Choose files or drop them here.</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                data-testid="media-input"
+                className="srOnly"
+                aria-hidden="true"
+                tabIndex={-1}
+                type="file"
+                accept={SUPPORTED_MEDIA_ACCEPT}
+                multiple
+                onChange={(e) => {
+                  const files = Array.from(e.target.files || []).filter(isSupportedMediaFile);
+                  if (files.length) addLocalMedia(files);
+                  // reset input so selecting same file again triggers change
+                  e.currentTarget.value = '';
+                }}
+              />
 
               <div className="panel__row">
                 <button className="btn btn--ghost" type="button" onClick={addTextCard}>
@@ -5819,18 +5511,18 @@ export default function App() {
           <div className={`sortBar ${guidedStudy ? 'sortBar--study' : ''} ${cleanStudySort ? 'sortBar--studyClean' : ''}`}>
             {guidedStudy && cleanStudySort ? <>
               <button className="btn btn--ghost sortBar__icon" aria-label="Pause" title="Pause" disabled={isProjectBusy} onClick={() => void pauseStudyRound()}><Pause /></button>
-              <span className="studyRoundIndicator" title={recordingSession?.studyRound?.title} aria-label={`Round ${guidedStudy.rounds.findIndex(r => r.id === recordingSession?.studyRound?.id) + 1} of ${guidedStudy.rounds.length}`}>
+              <span className="studyRoundIndicator" role="status" title={recordingSession?.studyRound?.title} aria-label={`Round ${guidedStudy.rounds.findIndex(r => r.id === recordingSession?.studyRound?.id) + 1} of ${guidedStudy.rounds.length}`}>
                 {guidedStudy.rounds.findIndex(r => r.id === recordingSession?.studyRound?.id) + 1}<span>/</span>{guidedStudy.rounds.length}
               </span>
               <span className="studyToolbarSpacer" />
               <button className="btn btn--ghost sortBar__icon" aria-label="Controls" title="Controls" onClick={() => setShowControls(true)}><HelpCircle /></button>
               <span className="sortBar__recIndicator" data-testid="recording-status" role="status" aria-label="Recording sorting movements" title={`Recording · ${countLabel(sortMoveCount, 'action')}`}><span className="srOnly">Recording</span></span>
               <button className="btn btn--ghost sortBar__icon" aria-label={isSortFullscreen ? 'Exit full screen' : 'Full screen'} title={isSortFullscreen ? 'Exit full screen' : 'Full screen'} disabled={isProjectBusy || !fullscreen.supported} onClick={handleSortFullscreen}>{isSortFullscreen ? <Minimize /> : <Maximize />}</button>
-              <span className="studyProgress" aria-label={`${studyPlacedCount} of ${cards.length} placed`} title={`${studyPlacedCount} of ${cards.length} placed`}>{studyPlacedCount}<span>/</span>{cards.length}</span>
+              <span className="studyProgress" role="status" aria-label={`${studyPlacedCount} of ${cards.length} placed`} title={`${studyPlacedCount} of ${cards.length} placed`}>{studyPlacedCount}<span>/</span>{cards.length}</span>
               <button className="btn sortBar__finish" disabled={isProjectBusy || !canEndSorting} onClick={hasNextWorkflowStage ? handleAdvanceSortStage : () => void endSorting()}>{hasNextWorkflowStage ? 'Continue to Q-Sort' : 'Finish round'}<ArrowRight /></button>
             </> : guidedStudy ? <>
               <button className="btn btn--ghost btn--tiny" disabled={isProjectBusy} onClick={() => void pauseStudyRound()}>Pause</button>
-              <div className="studySortPrompt" lang={guidedStudy.taskLanguage || 'en'}><small>Round {guidedStudy.rounds.findIndex(r => r.id === recordingSession?.studyRound?.id) + 1} of {guidedStudy.rounds.length} · {recordingSession?.studyRound?.title}</small>
+              <div className="studySortPrompt" tabIndex={0} lang={guidedStudy.taskLanguage || 'en'}><small>Round {guidedStudy.rounds.findIndex(r => r.id === recordingSession?.studyRound?.id) + 1} of {guidedStudy.rounds.length} {recordingSession?.studyRound?.title}</small>
                 <strong>{recordingSession?.studyRound?.prompt}</strong></div>
               <button className="btn btn--ghost btn--tiny" onClick={() => setShowControls(true)}>Controls</button>
               <span className="sortBar__recIndicator" data-testid="recording-status" title={`Recording · ${countLabel(sortMoveCount, 'action')}`}>Recording</span>

@@ -858,6 +858,11 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
 
   const sortConfig = normalizePersistedSortConfig(recording.sortConfig);
   const workflowAtStart = normalizePersistedWorkflow(recording.workflowAtStart, sortConfig);
+  const layout = recording.studyTextLayout;
+  if (layout !== undefined && (!layout || !Number.isSafeInteger(layout.promptHeight) || layout.promptHeight < 72 ||
+      !Number.isSafeInteger(layout.headerHeight) || layout.headerHeight < 64)) {
+    throw new Error('Invalid study text dimensions.');
+  }
   const requestedStageId = normalizeOptionalString(recording.activeStageIdAtStart);
   if (requestedStageId && !workflowAtStart.stages.some((stage) => stage.id === requestedStageId)) {
     throw new Error('Invalid recording start stage');
@@ -935,6 +940,7 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
     cardLayoutModeAtStart: normalizeCurrentCardLayoutMode(recording.cardLayoutModeAtStart),
     workflowAtStart,
     activeStageIdAtStart: requestedStageId || getDefaultActiveStageId(workflowAtStart) || undefined,
+    ...(layout ? { studyTextLayout: { promptHeight: layout.promptHeight, headerHeight: layout.headerHeight } } : {}),
     surfaceLayoutVersion: recording.surfaceLayoutVersion === 2 || recording.surfaceLayoutVersion === 3 || recording.surfaceLayoutVersion === 4 ? recording.surfaceLayoutVersion : undefined,
     studyRound: normalizeStudyRound(recording.studyRound),
     cardsAtStart: normalizeRuntimeCards(recording.cardsAtStart),

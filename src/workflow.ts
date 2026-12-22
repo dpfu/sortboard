@@ -146,7 +146,8 @@ export function buildNormalDistributionBuckets(cardCount: number, bucketCount = 
   }
   return base.map((capacity, index) => ({
     id: `bucket-${index + 1}`,
-    label: `${index - Math.floor(safeBucketCount / 2)}`,
+    // Even scales have two inner positions and no neutral point.
+    label: String(index - Math.floor(safeBucketCount / 2) + (index > center && !Number.isInteger(center) ? 1 : 0)),
     capacity,
   }));
 }

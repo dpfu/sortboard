@@ -21,6 +21,11 @@ Workflow templates add structure to the shared board:
 ## Main modules
 
 - `src/App.tsx`: application state, project lifecycle, media ingest, sorting, and replay
+- `src/projectBootstrap.ts` loads the active project and local handover once per concurrent startup.
+- `src/boardSnapshot.ts` converts between live board data and saved snapshots. `src/cardEditJournal.ts` protects pending card edits during reload.
+- `src/sortSetup.ts` checks workflow readiness. For Closed sort it matches cards to eligible categories with capacity limits, allowing reassignment of earlier matches. Keyboard targeting and pointer validation share the same tag rule.
+- `src/study/layout.ts` measures wrapped task and label text for the study grid.
+- `src/useReplayScene.ts` derives the camera, visible cards, grid and timing markers from the selected recording.
 - `src/Board.tsx`: shared board renderer and scroll-based camera geometry
 - `src/useBoardPan.ts`: pointer capture, temporary Space hand mode, and gesture cleanup
 - `src/types.ts`: cards, workflows, widgets, and recording data
@@ -98,6 +103,8 @@ In `sessions.json`, each row contains a `recording`. Times on the replay axis us
 A recording is a sampled interaction history. It cannot measure gaze, reasons for a pause, exact pointer travel or how much of a video was watched. No audio or screen capture is recorded. Older recordings without event data or hold samples retain the limits of their original traces.
 
 ### Playback geometry
+
+New study rounds save the measured heading and column header heights in `recording.studyTextLayout`. Setup measures the first prompt at the preview width. Each round measures its own prompt at the initial sorting width. The same geometry drives card layout, hit testing, resume and playback after a ZIP transfer. Older recordings retain the original 72 px prompt and 64 px column headers. Text can scroll within these bounds if needed.
 
 Replay uses the same board renderer as live sorting and never writes replay poses back to the prepared board.
 

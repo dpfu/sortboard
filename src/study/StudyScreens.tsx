@@ -45,14 +45,14 @@ export function StudyScreens({ study, recordings, cards, busy, status, onStart, 
           <button className="btn btn--ghost" disabled={busy} onClick={() => onReplay(previous)}><Play />Replay round {next}</button>
         </div>
         <p>{previous.studyRound?.prompt}</p>
-        <div className="studyRoundResult" aria-label="Saved round result" style={{ gridTemplateColumns: `repeat(${study.scale.length}, minmax(0, 1fr))` }}>
+        <div className="studyRoundResult" role="group" aria-label="Saved round result" style={{ gridTemplateColumns: `repeat(${study.scale.length}, minmax(0, 1fr))` }}>
           {study.scale.map(position => <div key={position.value}><strong>{position.label}</strong>
             {cards.filter(card => previousScores.get(card.id) === position.value).map(card => <button key={card.id}
               className="studyResultImage" aria-label={`Enlarge image ${card.meta.name}`} onClick={() => onPreview(card)}>
               <CardPreview card={card} showPreviewButton={false} /><span>{card.meta.name}</span></button>)}
           </div>)}
         </div>
-        {facilitator && <><h2>{copy.discuss}</h2>
+        {facilitator && copy.roundQuestions.length > 0 && <><h2>{copy.discuss}</h2>
         <ul>{copy.roundQuestions.map(q => <li key={q}>{q}</li>)}</ul></>}
       </section> : !finished ? <>
         <p className="studyIntro">{study.introduction}</p>
