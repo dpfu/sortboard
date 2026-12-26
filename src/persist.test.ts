@@ -1,24 +1,13 @@
 import 'fake-indexeddb/auto';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as persist from './persist';
+import type JSZip from 'jszip';
 import { testStudy, testStudyArchive } from './testFixtures/study';
 import { stackFrame } from './stackRecording';
 import { buildReplayIndex, replayCardsAt } from './replayIndex';
 import { createWorkflowForTemplate, WIDGET_ZONE_CONTENT } from './workflow';
 import type { CardData, RecordingSession, SortWorkflowData } from './types';
 import type { PersistedBoardV1, PersistedCardV1, SetupSnapshotV1 } from './persist';
-
-async function resetDb() {
-  await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase('sortboard-mvp');
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => resolve();
-  });
-}
-
-async function loadPersist() {
-  return import('./persist');
-}
 
 function textCard(id: string, index = 0): PersistedCardV1 {
   return {
@@ -79,7 +68,7 @@ function videoCard(id: string, assetId: string, posterAssetId: string, index = 0
   };
 }
 
-async function mutateZip(source: Blob, mutate: (zip: any) => void | Promise<void>) {
+async function mutateZip(source: Blob, mutate: (zip: JSZip) => void | Promise<void>) {
   const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(await source.arrayBuffer());
   await mutate(zip);
@@ -138,16 +127,116 @@ function setupSnapshot(cards: PersistedCardV1[] = []): SetupSnapshotV1 {
 }
 
 describe('current persistence schema', () => {
-  let persist: Awaited<ReturnType<typeof loadPersist>>;
-
-  beforeAll(async () => {
-    vi.resetModules();
-    await resetDb();
-    persist = await loadPersist();
-  });
-
   beforeEach(async () => {
     await persist.persistDeleteAll();
+  });
+
+  it('commits media and the board together even across cleanup or a failed second read', async () => {
+    const next = board('p', [imageCard('first', 'a'), imageCard('second', 'b')]);
+    await persist.persistPutBoard(board('p'));
+    const first = { id: 'a', blob: new Blob(['one']) };
+    const second = { id: 'b', blob: new Blob(['two']) };
+    vi.spyOn(second.blob, 'arrayBuffer').mockRejectedValueOnce(new Error('Read failed'));
+    await expect(persist.persistPutBoard(next, [first, second])).rejects.toThrow('Read failed');
+    expect((await persist.persistGetBoard('p'))?.cards).toEqual([]);
+    expect(await persist.persistGetAsset('a')).toBeUndefined();
+
+    const put = IDBObjectStore.prototype.put;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (this: IDBObjectStore, value, key) {
+      if (this.name === 'assets' && key === 'b') throw new Error('Second asset failed');
+      return put.call(this, value, key);
+    });
+    try {
+      await expect(persist.persistPutBoard(next, [first, second])).rejects.toThrow('Second asset failed');
+    } finally { spy.mockRestore(); }
+    expect((await persist.persistGetBoard('p'))?.cards).toEqual([]);
+    expect(await persist.persistGetAsset('a')).toBeUndefined();
+
+    let release!: (value: ArrayBuffer) => void;
+    vi.spyOn(second.blob, 'arrayBuffer').mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
+    const writing = persist.persistPutBoard(next, [first, second]);
+    await persist.persistGarbageCollectUnreferencedAssets();
+    expect(await persist.persistGetAsset('a')).toBeUndefined();
+    release(await new Blob(['two']).arrayBuffer());
+    await writing;
+    await persist.persistGarbageCollectUnreferencedAssets();
+    expect((await persist.persistGetBoard('p'))?.cards.map(c => c.assetId)).toEqual(['a', 'b']);
+    expect(await (await persist.persistGetAsset('a'))?.blob.text()).toBe('one');
+    expect(await (await persist.persistGetAsset('b'))?.blob.text()).toBe('two');
+  });
+
+  it('rejects invalid board and study data before committing an import', async () => {
+    const source = new Blob([new Uint8Array(await testStudyArchive())]);
+    const malformedStudy = await mutateZip(source, async zip => {
+      const project = JSON.parse(await zip.file('project.json')!.async('string'));
+      project.study.title = { name: 'Broken' };
+      zip.file('project.json', JSON.stringify(project));
+    });
+    await expect(persist.persistImportProjectZip(malformedStudy)).rejects.toThrow(/study/);
+    const cases: Array<[(board: PersistedBoardV1) => void, RegExp]> = [
+      [board => { board.cards[1].id = board.cards[0].id; }, /Duplicate card/],
+      [board => { delete board.cards[0].assetId; }, /asset ID/],
+      [board => { board.workflow.templateId = board.sortConfig.type = 'closed'; }, /stages/],
+      [board => { board.workflow.widgets[0].kind = 'source'; }, /widgets/],
+      [board => { Object.assign(board.workflow.widgets[0], { buckets: [null] }); }, /buckets/],
+    ];
+    for (const [change, error] of cases) {
+      const bad = await mutateZip(source, async zip => {
+        const payload = JSON.parse(await zip.file('board.json')!.async('string'));
+        change(payload);
+        zip.file('board.json', JSON.stringify(payload));
+      });
+      await expect(persist.persistImportProjectZip(bad)).rejects.toThrow(error);
+    }
+    expect(await persist.persistListProjects()).toEqual([]);
+  });
+
+  it('keeps already-stored projects with an invalid study title accessible', async () => {
+    const { openDB } = await import('idb');
+    const db = await openDB('sortboard-mvp');
+    await db.put('projects', {
+      version: 1, id: 'broken', name: 'Original', createdAt: 1, updatedAt: 1,
+      study: { ...testStudy, title: { name: 'Invalid' } },
+    }, 'broken');
+    db.close();
+    expect((await persist.persistListProjects())[0].study).toEqual({ ...testStudy, title: 'Original' });
+  });
+
+  it('rolls back a ZIP when any request fails, without orphaned assets or a changed active project', async () => {
+    const source = new Blob([new Uint8Array(await testStudyArchive())]);
+    const original = await persist.persistImportProjectZip(source);
+    const add = IDBObjectStore.prototype.add;
+    const spy = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (this: IDBObjectStore, value, key) {
+      return add.call(this, value, this.name === 'assets' ? 'collision' : key);
+    });
+    try {
+      await expect(persist.persistImportProjectZip(source)).rejects.toThrow();
+    } finally { spy.mockRestore(); }
+    expect(await persist.persistGetActiveProjectId()).toBe(original.projectId);
+    expect(await persist.persistListProjects()).toHaveLength(1);
+    expect(await persist.persistGetAsset('collision')).toBeUndefined();
+  });
+
+  it('validates each committed drag and preserves earlier camera and stack frames', async () => {
+    const rec = recording([textCard('a')]);
+    const segment = { id: 'one', type: 'drag' as const, cardId: 'a', t0: 0, t1: 5, path: [],
+      from: { x: 20, y: 30 }, drop: { x: 22, y: 30 }, final: { x: 22, y: 30 } };
+    const write = (recording: RecordingSession) =>
+      persist.persistPutSession({ version: 1, id: 'r', boardId: 'p', updatedAt: 1, recording });
+    await expect(write({ ...rec, createdAt: 'bad' })).rejects.toThrow(/timestamp/);
+    await expect(write({ ...rec, segments: [{ ...segment, cardId: 'missing' }] })).rejects.toThrow(/card/);
+    await expect(write({ ...rec, segments: [{ ...segment, t0: 10 }] })).rejects.toThrow(/segment/);
+    await expect(write({ ...rec, segments: [{ ...segment, path: [[4, 1, 2], [3, 5, 6]] }] })).rejects.toThrow(/path/);
+    await expect(write({ ...rec, segments: [{ ...segment, path: [[1, NaN, 1]] }] })).rejects.toThrow(/path/);
+    rec.segments = [segment];
+    rec.stackTrack = [stackFrame(rec.cardsAtStart, [], 0)];
+    rec.cameraTrack = [{ tMs: 0, centerX: 100, centerY: 100, scale: 1, viewportW: 200, viewportH: 200, source: 'initial' }];
+    await write(rec);
+    await expect(write({ ...rec, segments: [{ ...segment, t1: 10 }] })).rejects.toThrow(/progress/);
+    await expect(write({ ...rec, stackTrack: [] })).rejects.toThrow(/progress/);
+    await expect(write({ ...rec, cameraTrack: [{ ...rec.cameraTrack[0], centerY: 50 }] })).rejects.toThrow(/progress/);
+    const [saved] = await persist.persistListSessions('p');
+    expect(saved.recording).toMatchObject(rec);
   });
 
   it('protects unfinished Open sort actions and interactions from stale checkpoints', async () => {
@@ -172,7 +261,7 @@ describe('current persistence schema', () => {
     const completed = { ...rec, studyRound: { ...rec.studyRound, completedAt: '2026-02-02T00:01:00Z' } };
     await persist.persistPutSession({ ...stale, recording: completed });
     await expect(persist.persistPutSession(stale)).rejects.toThrow(/completed/i);
-    await expect(persist.persistPutSession({ ...stale, boardId: 'other' })).rejects.toThrow();
+    await expect(persist.persistPutSession({ ...stale, boardId: 'other' })).rejects.toThrow(/identity mismatch/);
     expect((await persist.persistListSessions('p'))[0].recording.studyRound).toEqual(completed.studyRound);
   });
 
@@ -200,7 +289,9 @@ describe('current persistence schema', () => {
     await persist.persistStudyRoundStart({ ...original, activeSessionId: start.createdAt }, start);
     const archive = await persist.persistExportProjectZip(projectId);
     const mixed = await mutateZip(archive, async zip => {
-      const board = JSON.parse(await zip.file('board.json').async('string'));
+      const file = zip.file('board.json');
+      expect(file).toBeTruthy();
+      const board = JSON.parse(await file!.async('string'));
       board.cards[0].meta.name = 'Edited after starting';
       zip.file('board.json', JSON.stringify(board));
     });
@@ -248,7 +339,6 @@ describe('current persistence schema', () => {
     const workflow = createWorkflowForTemplate('qsort', 1200, 800, 12);
     const stageId = workflow.stages.find(stage => stage.kind === 'qsort')!.id;
     const widget = workflow.widgets.find(widget => widget.kind === 'qsort')!;
-    if (widget.kind !== 'qsort') throw new Error('Missing Q-Sort');
     const bucket = widget.buckets[3];
     bucket.capacity = 4;
     const cards = [0, 2].map(slotIndex => ({ ...textCard(`card-${slotIndex}`, slotIndex), widgetAssignments: {
@@ -267,7 +357,7 @@ describe('current persistence schema', () => {
     expect(importedBoard!.cards.map(card => card.widgetAssignments![stageId]!.slotIndex)).toEqual([0,2]);
     const restored = (await persist.persistListSessions(imported.projectId))[0].recording;
     expect(restored.createdAt).toBe(rec.createdAt);
-    expect((await persist.persistGetProject(imported.projectId))?.createdAt).toBe(1);
+    expect((await persist.persistListProjects()).find(p => p.id === imported.projectId)?.createdAt).toBe(1);
     expect(restored.cardsAtStart.map(card => card.widgetAssignments![stageId]!.slotIndex)).toEqual([0,2]);
     const index = buildReplayIndex(restored);
     const final = replayCardsAt(restored,index,index.durationMs + 1);
@@ -312,16 +402,9 @@ describe('current persistence schema', () => {
     });
 
     const zipBlob = await persist.persistExportProjectZip('closed-project');
-    await persist.persistPutProject({
-      version: 1,
-      id: 'name-conflict',
-      name: 'Closed Project',
-      createdAt: 2,
-      updatedAt: 2,
-    });
 
     const imported = await persist.persistImportProjectZip(zipBlob);
-    const importedProject = await persist.persistGetProject(imported.projectId);
+    const importedProject = (await persist.persistListProjects()).find(p => p.id === imported.projectId);
     const importedBoard = await persist.persistGetBoard(imported.projectId);
     const importedSessions = await persist.persistListSessions(imported.projectId);
 
@@ -345,17 +428,7 @@ describe('current persistence schema', () => {
   });
 
   it('exports video and poster assets with current extensions and MIME types', async () => {
-    const video: PersistedCardV1 = {
-      id: 'video-1',
-      kind: 'video',
-      createdAt: 1,
-      x: 10,
-      y: 20,
-      z: 1,
-      assetId: 'video-asset',
-      posterAssetId: 'poster-asset',
-      meta: { name: 'Clip', notes: '', tags: [], aspectRatio: 1.78, durationSec: 12 },
-    };
+    const video = videoCard('video-1', 'video-asset', 'poster-asset');
     await persist.persistPutAsset('video-asset', new Blob(['video'], { type: 'video/mp4' }), 'video/mp4');
     await persist.persistPutAsset('poster-asset', new Blob(['poster'], { type: 'image/jpeg' }), 'image/jpeg');
     await persist.persistPutProject({ version: 1, id: 'video-project', name: 'Video', createdAt: 1, updatedAt: 1 });
@@ -573,6 +646,7 @@ describe('current persistence schema', () => {
       await persist.persistPutBoard(currentBoard);
       const stored = await persist.persistGetBoard(currentBoard.id);
       const source = workflow.widgets.find((widget) => widget.kind === 'source')!;
+      expect(stored?.cards.map(c => c.id)).toEqual(currentBoard.cards.map(c => c.id));
       expect(stored?.cards.every((card) => card.widgetAssignments?.[source.stageId]?.widgetId === source.id)).toBe(true);
       expect(stored?.cards.every((card) => card.widgetAssignments?.[source.stageId]?.zoneId === WIDGET_ZONE_CONTENT)).toBe(true);
     }
@@ -595,6 +669,7 @@ describe('current persistence schema', () => {
     const zip = await persist.persistExportProjectZip(projectId);
     const imported = await persist.persistImportProjectZip(zip);
     const importedBoard = await persist.persistGetBoard(imported.projectId);
+    expect(importedBoard?.cards.map(c => c.id)).toEqual(['first', 'second']);
     expect(importedBoard?.cards.every(card => !card.stackId)).toBe(true);
     const rows = await persist.persistListSessions(imported.projectId);
     const restored = rows.find(row => row.recording.stackTrack)?.recording;

@@ -11,7 +11,6 @@ import { clamp } from './utils';
 import { WIDGET_ZONE_CONTENT, getWidgetsForStage } from './workflow';
 
 export type CardBounds = { x: number; y: number; w: number; h: number };
-type Rect = { x: number; y: number; w: number; h: number };
 
 export type WidgetDropState = 'idle' | 'valid' | 'invalid' | 'full';
 
@@ -23,33 +22,14 @@ export type WidgetDropTarget = {
   slotIndex?: number;
 };
 
-const HEADER_H = 44;
-const PAD_X = 16;
-const PAD_Y = 16;
 const STACK_STEP_X = 8;
 const STACK_STEP_Y = 6;
 const DEFAULT_WIDGET_MIN_W = 220;
 const DEFAULT_WIDGET_MIN_H = 180;
-const QSORT_RAIL_GAP = 18;
-const QSORT_DISTRIBUTION_BOTTOM_PAD = 28;
-const QSORT_BUCKET_GAP = 12;
-const QSORT_SLOT_GAP = 10;
-const QSORT_MIN_COLUMN_W = 96;
-const QSORT_MIN_SLOT_H = 64;
-const QSORT_MIN_RAIL_H = 96;
-
-type QSortSlotLayoutView = {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-};
-
 type QSortBucketLayoutView = {
   x: number;
   w: number;
-  slots: QSortSlotLayoutView[];
-  columnHeight: number;
+  slots: CardBounds[];
   baselineY: number;
 };
 
@@ -57,17 +37,8 @@ function getAssignment(card: CardData, stageId: string) {
   return card.widgetAssignments?.[stageId];
 }
 
-function setAssignment(card: CardData, stageId: string, assignment: CardWidgetAssignment | undefined): CardData {
-  const nextAssignments = { ...(card.widgetAssignments || {}) };
-  if (assignment) {
-    nextAssignments[stageId] = assignment;
-  } else {
-    delete nextAssignments[stageId];
-  }
-  return {
-    ...card,
-    widgetAssignments: Object.keys(nextAssignments).length > 0 ? nextAssignments : undefined,
-  };
+function setAssignment(card: CardData, stageId: string, assignment: CardWidgetAssignment): CardData {
+  return { ...card, widgetAssignments: { ...card.widgetAssignments, [stageId]: assignment } };
 }
 
 function compareAssignedCards(stageId: string) {
@@ -128,7 +99,13 @@ export function assignCardToQSortZone(cards: CardData[], stageId: string, widget
     slotIndex = requestedSlot !== undefined && Number.isInteger(requestedSlot) && requestedSlot >= 0 && requestedSlot < bucket.capacity && !occupied.has(requestedSlot)
       ? requestedSlot : sameZone ? currentSlots.get(cardId) : Array.from({ length: bucket.capacity }, (_, i) => i).find(i => !occupied.has(i));
     if (slotIndex === undefined || (sameZone && slotIndex === currentSlots.get(cardId))) return cards;
-  } else if (sameZone || !widget.lanes.some(lane => lane.id === zoneId)) return cards;
+  } else {
+    if (sameZone || !widget.lanes.some(lane => lane.id === zoneId)) return cards;
+    // Live designs use the same zone IDs in both stages. Older designs
+    // with different IDs are matched by position in validateWidgetDrop.
+    const home = Object.values(card.widgetAssignments ?? {}).find(entry => widget.lanes.some(lane => lane.id === entry?.zoneId));
+    if (home && home.zoneId !== zoneId) return cards;
+  }
 
   const pinnedSlots = new Map(bucketSlots.flatMap(slots => [...slots]));
   const pinned = cards.map(entry => {
@@ -154,7 +131,7 @@ export function countCardsInWidgetZone(cards: CardData[], stageId: string, widge
   return count;
 }
 
-function maxCardSize(cards: CardData[], getBounds: (card: CardData) => CardBounds) {
+export function maxCardSize(cards: CardData[], getBounds: (card: CardData) => CardBounds) {
   let maxW = 1;
   let maxH = 1;
   for (const card of cards) {
@@ -169,14 +146,12 @@ export function layoutCardsInQSortBucketSlots(
   cards: CardData[],
   bucket: QSortBucketLayoutView,
   getBounds: (card: CardData) => CardBounds,
-  slotByCardId?: Map<string, number>
+  slotByCardId: Map<string, number>
 ) {
-  if (cards.length === 0) return new Map<string, { x: number; y: number }>();
   const next = new Map<string, { x: number; y: number }>();
   const overflowCards: CardData[] = [];
-  for (let index = 0; index < cards.length; index += 1) {
-    const card = cards[index];
-    const slotIndex = slotByCardId ? slotByCardId.get(card.id) : index;
+  for (const card of cards) {
+    const slotIndex = slotByCardId.get(card.id);
     const slot = slotIndex === undefined ? undefined : bucket.slots[slotIndex];
     if (!slot) { overflowCards.push(card); continue; }
     const bounds = getBounds(card);
@@ -229,7 +204,14 @@ export function validateWidgetDrop(
     return { accepted: true, state: 'valid' };
   }
   if (widget.kind === 'qsort') {
-    if (target.zoneKind === 'lane') return { accepted: true, state: 'valid' };
+    if (target.zoneKind === 'lane') {
+      // The grid reserves a home place in the tray assigned during Pre-Sort.
+      const pre = workflow.widgets.find(widget => widget.kind === 'pre-sort');
+      const zone = pre && getAssignment(card, pre.stageId)?.zoneId;
+      const home = pre?.zones.findIndex(entry => entry.id === zone) ?? -1;
+      const lane = widget.lanes[home < 0 ? cards.findIndex(entry => entry.id === card.id) % widget.lanes.length : home];
+      return lane?.id === target.zoneId ? { accepted: true, state: 'valid' } : { accepted: false, state: 'invalid' };
+    }
     const bucket = widget.buckets.find((entry) => entry.id === target.zoneId);
     if (!bucket) return { accepted: false, state: 'invalid' };
     const count = countCardsInWidgetZone(cards, stageId, widget.id, bucket.id);
@@ -262,24 +244,9 @@ export function assignCardsToWidgetZone(
   const orderedIds = options?.insertAt === 'back' ? [...existing, ...cardIds] : [...cardIds, ...existing];
   const orderById = new Map<string, number>();
   orderedIds.forEach((id, index) => orderById.set(id, index));
-  return cards.map((card) => {
-    if (!movedIdSet.has(card.id) && !orderById.has(card.id)) return card;
-    if (movedIdSet.has(card.id)) {
-      return setAssignment(card, stageId, {
-        widgetId,
-        zoneId,
-        order: orderById.get(card.id) ?? 0,
-      });
-    }
-    const assignment = getAssignment(card, stageId);
-    if (assignment?.widgetId === widgetId && assignment.zoneId === zoneId) {
-      return setAssignment(card, stageId, {
-        widgetId,
-        zoneId,
-        order: orderById.get(card.id) ?? assignment.order,
-      });
-    }
-    return card;
+  return cards.map(card => {
+    const order = orderById.get(card.id);
+    return order === undefined ? card : setAssignment(card, stageId, { widgetId, zoneId, order });
   });
 }
 
@@ -353,20 +320,20 @@ export function transitionPreSortToQSort(
 
 export function isStageComplete(workflow: SortWorkflowData, stageId: string, cards: CardData[]) {
   const widgets = getWidgetsForStage(workflow, stageId);
-  for (const widget of widgets) {
-    if (widget.kind === 'source') {
-      if (countCardsInWidgetZone(cards, stageId, widget.id, WIDGET_ZONE_CONTENT) > 0) return false;
-    }
-    if (widget.kind === 'qsort') {
-      for (const lane of widget.lanes) {
-        if (countCardsInWidgetZone(cards, stageId, widget.id, lane.id) > 0) return false;
-      }
-      for (const bucket of widget.buckets) {
-        if (countCardsInWidgetZone(cards, stageId, widget.id, bucket.id) > bucket.capacity) return false;
-      }
-    }
-  }
-  return true;
+  const counts = new Map<CategoryWidgetData | QSortWidgetData['buckets'][number], number>();
+  return cards.length > 0 && cards.every(card => {
+    const assignment = getAssignment(card, stageId);
+    if (!assignment) return false;
+    const widget = widgets.find(entry => entry.id === assignment.widgetId);
+    if (!widget || widget.kind === 'source') return false;
+    if (widget.kind === 'pre-sort') return widget.zones.some(zone => zone.id === assignment.zoneId);
+    if (widget.kind === 'category' && (assignment.zoneId !== WIDGET_ZONE_CONTENT || !acceptsTags(widget, card))) return false;
+    const target = widget.kind === 'category' ? widget : widget.buckets.find(bucket => bucket.id === assignment.zoneId);
+    if (!target) return false;
+    const count = (counts.get(target) ?? 0) + 1;
+    counts.set(target, count);
+    return widget.kind === 'category' && widget.capacityMode !== 'limited' || count <= (target.capacity ?? 1);
+  });
 }
 
 export function visibleCardsForStage(cards: CardData[], workflow: SortWorkflowData, stageId: string) {
@@ -379,40 +346,16 @@ export function visibleCardsForStage(cards: CardData[], workflow: SortWorkflowDa
 }
 
 export function clampWidgetRect(
-  rect: Rect,
+  rect: CardBounds,
   boardW: number,
-  boardH: number,
-  minW = DEFAULT_WIDGET_MIN_W,
-  minH = DEFAULT_WIDGET_MIN_H
+  boardH: number
 ) {
-  const w = Math.max(minW, Math.round(rect.w));
-  const h = Math.max(minH, Math.round(rect.h));
+  const w = Math.max(DEFAULT_WIDGET_MIN_W, Math.round(rect.w));
+  const h = Math.max(DEFAULT_WIDGET_MIN_H, Math.round(rect.h));
   return {
     x: clamp(Math.round(rect.x), 0, Math.max(0, boardW - w)),
     y: clamp(Math.round(rect.y), 0, Math.max(0, boardH - h)),
     w: boardW > 0 ? Math.min(w, boardW) : w,
     h: boardH > 0 ? Math.min(h, boardH) : h,
-  };
-}
-
-export function getMinimumWidgetSize(widget: BoardWidgetData) {
-  if (widget.kind !== 'qsort') {
-    return {
-      minW: DEFAULT_WIDGET_MIN_W,
-      minH: DEFAULT_WIDGET_MIN_H,
-    };
-  }
-  const bucketCount = Math.max(1, widget.buckets.length);
-  const maxCapacity = Math.max(1, ...widget.buckets.map((bucket) => Math.max(0, bucket.capacity)));
-  return {
-    minW: PAD_X * 2 + bucketCount * QSORT_MIN_COLUMN_W + Math.max(0, bucketCount - 1) * QSORT_BUCKET_GAP,
-    minH:
-      HEADER_H +
-      PAD_Y * 2 +
-      QSORT_MIN_RAIL_H +
-      QSORT_RAIL_GAP +
-      maxCapacity * QSORT_MIN_SLOT_H +
-      Math.max(0, maxCapacity - 1) * QSORT_SLOT_GAP +
-      QSORT_DISTRIBUTION_BOTTOM_PAD,
   };
 }

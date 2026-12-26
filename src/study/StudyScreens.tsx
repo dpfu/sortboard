@@ -48,7 +48,7 @@ export function StudyScreens({ study, recordings, cards, busy, status, onStart, 
         <div className="studyRoundResult" role="group" aria-label="Saved round result" style={{ gridTemplateColumns: `repeat(${study.scale.length}, minmax(0, 1fr))` }}>
           {study.scale.map(position => <div key={position.value}><strong>{position.label}</strong>
             {cards.filter(card => previousScores.get(card.id) === position.value).map(card => <button key={card.id}
-              className="studyResultImage" aria-label={`Enlarge image ${card.meta.name}`} onClick={() => onPreview(card)}>
+              className="studyResultImage" aria-label={`Enlarge ${card.kind === 'text' ? 'card' : card.kind} ${card.meta.name}`} onClick={() => onPreview(card)}>
               <CardPreview card={card} showPreviewButton={false} /><span>{card.meta.name}</span></button>)}
           </div>)}
         </div>

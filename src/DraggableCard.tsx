@@ -52,6 +52,7 @@ export interface DraggableCardProps {
   dragEnabled: boolean;
   coordinateScale?: number;
   dragConstraintsRef: React.RefObject<HTMLElement>;
+  fixedCanvas?: { canvasW: number; canvasH: number };
   scrollContainerRef?: React.RefObject<HTMLElement>;
   onBringToFront: (id: string) => void;
   onMoveEnd: (id: string, newX: number, newY: number, dropPoint?: { x: number; y: number }) => boolean | void;
@@ -61,9 +62,9 @@ export interface DraggableCardProps {
   keyboardDescriptionId?: string;
   locationLabel?: string;
   onDragTraceStart?: (id: string, x: number, y: number) => void;
-  onDragTraceSample?: (id: string, x: number, y: number, dragPoint?: { x: number; y: number }) => void;
+  onDragTraceSample?: (id: string, x: number, y: number, dragPoint: { x: number; y: number }) => void;
   onOpenPreview?: (id: string) => void;
-  showChrome?: boolean;
+  onDragCancel?: () => void;
 }
 
 function DraggableCardComponent({
@@ -77,6 +78,7 @@ function DraggableCardComponent({
   dragEnabled,
   coordinateScale = 1,
   dragConstraintsRef,
+  fixedCanvas,
   scrollContainerRef,
   onBringToFront,
   onMoveEnd,
@@ -88,7 +90,7 @@ function DraggableCardComponent({
   onDragTraceStart,
   onDragTraceSample,
   onOpenPreview,
-  showChrome,
+  onDragCancel,
 }: DraggableCardProps) {
   const x = useMotionValue(card.x);
   const y = useMotionValue(card.y);
@@ -145,7 +147,6 @@ function DraggableCardComponent({
     (e: React.PointerEvent) => {
       if (!canResize) return null;
       const rect = e.currentTarget.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return null;
       const localX = e.clientX - rect.left;
       const localY = e.clientY - rect.top;
       return detectResizeEdge(localX, localY, rect.width, rect.height);
@@ -156,19 +157,19 @@ function DraggableCardComponent({
   const updateResizeHotEdge = React.useCallback(
     (e: React.PointerEvent) => {
       const next = getResizeEdgeFromEvent(e);
-      setResizeHotEdge((prev) => (prev === next ? prev : next));
+      setResizeHotEdge(next);
     },
     [getResizeEdgeFromEvent]
   );
 
   const handlePointerDown = React.useCallback(
     (e: React.PointerEvent) => {
+      if (e.button !== 0) return;
       const resizeEdge = !e.shiftKey ? getResizeEdgeFromEvent(e) : null;
       if (resizeEdge) {
         e.preventDefault();
         e.stopPropagation();
-        const native = e.nativeEvent as PointerEvent & { stopImmediatePropagation?: () => void };
-        native.stopImmediatePropagation?.();
+        e.nativeEvent.stopImmediatePropagation();
         onBringToFront(card.id);
         onResizeStart?.(card.id, {
           pointerId: e.pointerId,
@@ -187,11 +188,11 @@ function DraggableCardComponent({
       }
       onBringToFront(card.id);
       if (!dragEnabled) return;
-      if (e.button !== 0) return;
       if (e.shiftKey) return;
       const rect = e.currentTarget.getBoundingClientRect();
       pointerAnchor.current = { x: clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1),
         y: clamp((e.clientY - rect.top) / Math.max(1, rect.height), 0, 1) };
+      if (e.isTrusted) e.currentTarget.setPointerCapture(e.pointerId);
       dragControls.start(e);
     },
     [card.id, dragControls, dragEnabled, getResizeEdgeFromEvent, isSelected, onBringToFront, onResizeStart, onSelectCard]
@@ -261,7 +262,11 @@ function DraggableCardComponent({
       drag={dragEnabled}
       dragControls={dragControls}
       dragListener={false}
-      dragConstraints={dragConstraintsRef}
+      // Measured constraints can reset transforms on fullscreen resize. Only
+      // the zoomable Open board needs the live dimensions of its camera frame.
+      dragConstraints={fixedCanvas ? {
+        left: 0, top: 0, right: fixedCanvas.canvasW - cardW, bottom: fixedCanvas.canvasH - cardH,
+      } : dragConstraintsRef}
       dragMomentum={false}
       dragElastic={0.10}
       // State-driven position. While dragging, Framer temporarily takes over.
@@ -271,6 +276,7 @@ function DraggableCardComponent({
       transition={{ type: 'spring', stiffness: 520, damping: 40, mass: 0.7 }}
       whileDrag={{ scale: liftScale * 1.03, boxShadow: 'var(--shadow-lift)' }}
       onPointerDown={handlePointerDown}
+      onDragStartCapture={event => event.preventDefault()}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
       onPointerMove={updateResizeHotEdge}
@@ -339,6 +345,13 @@ function DraggableCardComponent({
       onDragEnd={(e, info) => {
         setIsDragging(false);
         rawRotate.set(0);
+        if (e.type === 'pointercancel') {
+          stopDragScroll();
+          onDragCancel?.();
+          x.set(card.x);
+          y.set(card.y);
+          return;
+        }
         if (dragScroll.current) {
           dragScroll.current.pointerX = (e as PointerEvent).clientX;
           dragScroll.current.pointerY = (e as PointerEvent).clientY;
@@ -371,7 +384,7 @@ function DraggableCardComponent({
         <CardPreview card={card} onOpenPreview={onOpenPreview}
           showPreviewButton={mode !== 'setup' && (card.kind !== 'image' || !scrollContainerRef || Math.min(cardW, cardH) >= 80)} />
 
-        {showChrome && mode === 'setup' ? (
+        {mode === 'setup' ? (
           <div className="card__chrome">
             <div className="card__meta">
               <span className="card__tag">{card.meta.name}</span>

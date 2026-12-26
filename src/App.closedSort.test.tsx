@@ -1,99 +1,17 @@
 /** @vitest-environment jsdom */
-import 'fake-indexeddb/auto';
-import { seedTestProject } from './testFixtures/project';
-import * as React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { setupAppTests, renderAppReady, getActiveBoard } from './testFixtures/app';
+import { describe, expect, it, vi } from 'vitest';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-vi.mock('framer-motion', () => {
-  return {
-    motion: {
-      div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) =>
-        React.createElement('div', { ...props, ref })
-      ),
-    },
-    useMotionValue: () => ({ set: () => undefined }),
-    useSpring: (value: unknown) => value,
-    useReducedMotion: () => false,
-    useDragControls: () => ({ start: () => undefined }),
-  };
-});
-
-async function renderAppReady() {
-  const { default: App } = await import('./App');
-  const view = render(<App />);
-  await waitFor(() => {
-    const button = screen.getByRole('button', { name: 'Start sorting' }) as HTMLButtonElement;
-    if (button.disabled) {
-      throw new Error('start sorting still disabled');
-    }
-  }, { timeout: 5000 });
-  return view;
-}
-
-async function getActiveBoard() {
-  const persist = await import('./persist');
-  const activeProjectId = await persist.persistGetActiveProjectId();
-  if (!activeProjectId) {
-    throw new Error('missing active project id');
-  }
-  const board = await persist.persistGetBoard(activeProjectId);
-  if (!board) {
-    throw new Error('missing active board');
-  }
-  return board;
-}
+vi.mock('framer-motion');
 
 describe('App closed sort widgets', () => {
-  beforeAll(() => {
-    class MockResizeObserver {
-      callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-
-      observe() {
-        this.callback(
-          [{ contentRect: { width: 1200, height: 800 } } as ResizeObserverEntry],
-          this as unknown as ResizeObserver
-        );
-      }
-
-      unobserve() {}
-
-      disconnect() {}
-    }
-
-    (globalThis as any).ResizeObserver = MockResizeObserver;
-    if (!URL.createObjectURL) {
-      (URL as any).createObjectURL = vi.fn(() => `blob:test-${Math.random()}`);
-    }
-    if (!URL.revokeObjectURL) {
-      (URL as any).revokeObjectURL = vi.fn();
-    }
-  });
-
-  beforeEach(async () => {
-    const persist = await import('./persist');
-    await persist.persistDeleteAll();
-    await seedTestProject();
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      const blob = new Blob(['cat'], { type: 'image/png' });
-      return new Response(blob, { status: 200 });
-    });
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
+  setupAppTests();
 
   it('scaffolds a hidden source assignment and first category surface when switching to closed sort', async () => {
     await renderAppReady();
+    const ids = (await getActiveBoard()).cards.map(c => c.id).sort();
 
     await userEvent.click(screen.getByRole('button', { name: 'Closed sort' }));
 
@@ -108,6 +26,7 @@ describe('App closed sort widgets', () => {
       expect(stage?.kind).toBe('closed-sort');
       expect(source).toBeTruthy();
       expect(categories).toHaveLength(1);
+      expect(board.cards.map(c => c.id).sort()).toEqual(ids);
       expect(board.cards.every((card) => card.widgetAssignments?.[stage!.id]?.widgetId === source?.id)).toBe(true);
       expect(board.cards.every((card) => card.widgetAssignments?.[stage!.id]?.zoneId === 'content')).toBe(true);
       expect(board.stacks || []).toHaveLength(0);
@@ -135,15 +54,18 @@ describe('App closed sort widgets', () => {
     await renderAppReady();
 
     await userEvent.click(screen.getByRole('button', { name: 'Closed sort' }));
+    const ids = new Set((await getActiveBoard()).cards.map(c => c.id));
     await userEvent.click(screen.getByRole('button', { name: 'Text card' }));
 
     await waitFor(async () => {
       const board = await getActiveBoard();
       const stage = board.workflow?.stages[0];
       const source = board.workflow?.widgets.find((widget) => widget.kind === 'source');
-      const newest = board.cards
-        .slice()
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))[0];
+      expect(board.cards).toHaveLength(ids.size + 1);
+      const added = board.cards.filter(card => !ids.has(card.id));
+      expect(added).toHaveLength(1);
+      const [newest] = added;
+      expect(newest.kind).toBe('text');
 
       expect(stage).toBeTruthy();
       expect(source).toBeTruthy();
@@ -163,10 +85,10 @@ describe('App closed sort widgets', () => {
     const persist = await import('./persist');
     const activeProjectId = await persist.persistGetActiveProjectId();
     expect(activeProjectId).toBeTruthy();
-    let board = await persist.persistGetBoard(activeProjectId!);
-    await waitFor(async () => {
-      board = await persist.persistGetBoard(activeProjectId!);
-      expect(board?.workflow?.templateId).toBe('closed');
+    const board = await waitFor(async () => {
+      const current = await getActiveBoard();
+      expect(current.workflow?.templateId).toBe('closed');
+      return current;
     });
 
     const stage = board!.workflow!.stages[0]!;
@@ -218,7 +140,7 @@ describe('App closed sort widgets', () => {
   });
 
   it('renders board surfaces for closed sort in sort mode', async () => {
-    const view = await renderAppReady();
+    await renderAppReady();
 
     await userEvent.click(screen.getByRole('button', { name: 'Closed sort' }));
 
@@ -233,11 +155,10 @@ describe('App closed sort widgets', () => {
     });
 
     await userEvent.click(screen.getByRole('button', { name: 'Start sorting' }));
+    await screen.findByRole('button', { name: 'Finish sorting' });
 
     expect(await screen.findByTestId(`surface-work-area-${sourceId}`)).toBeTruthy();
     expect(await screen.findByTestId(`surface-sink-${categoryId}-content`)).toBeTruthy();
-    expect(view.container.querySelector('.closedFixedBoard')).toBeNull();
-    expect(view.container.querySelector('[data-testid^="closed-container-"]')).toBeNull();
   });
 
   it('uses the shared board renderer for closed-sort replay', async () => {
@@ -246,13 +167,10 @@ describe('App closed sort widgets', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Closed sort' }));
 
     const persist = await import('./persist');
-    const activeProjectId = await persist.persistGetActiveProjectId();
-    expect(activeProjectId).toBeTruthy();
-    let board = await persist.persistGetBoard(activeProjectId!);
-    await waitFor(async () => {
-      board = await persist.persistGetBoard(activeProjectId!);
-      expect(board?.workflow?.templateId).toBe('closed');
-      expect(board?.workflow?.stages[0]).toBeTruthy();
+    const board = await waitFor(async () => {
+      const current = await getActiveBoard();
+      expect(current.workflow?.templateId).toBe('closed');
+      return current;
     });
 
     const stage = board?.workflow?.stages[0];

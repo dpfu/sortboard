@@ -1,56 +1,13 @@
 /** @vitest-environment jsdom */
-import 'fake-indexeddb/auto';
-import { seedTestProject } from './testFixtures/project';
-import * as React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { setupAppTests, renderAppReady, mockRectForCard } from './testFixtures/app';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-vi.mock('framer-motion', () => {
-  return {
-    motion: {
-      div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) =>
-        React.createElement('div', { ...props, ref })
-      ),
-    },
-    useMotionValue: () => ({ set: () => undefined }),
-    useSpring: (value: unknown) => value,
-    useReducedMotion: () => false,
-    useDragControls: () => ({ start: () => undefined }),
-  };
-});
-
-async function renderAppReady() {
-  const { default: App } = await import('./App');
-  const view = render(<App />);
-  await waitFor(() => {
-    const button = screen.getByRole('button', { name: 'Start sorting' }) as HTMLButtonElement;
-    if (button.disabled) {
-      throw new Error('start sorting still disabled');
-    }
-  }, { timeout: 5000 });
-  return view;
-}
-
-function mockRectForCard(card: HTMLElement, left = 140, top = 120) {
-  const width = Number.parseFloat(card.style.width || '240') || 240;
-  const height = Number.parseFloat(card.style.height || '135') || 135;
-  vi.spyOn(card, 'getBoundingClientRect').mockReturnValue({
-    x: left,
-    y: top,
-    left,
-    top,
-    right: left + width,
-    bottom: top + height,
-    width,
-    height,
-    toJSON: () => ({}),
-  } as DOMRect);
-  return { left, top, width, height };
-}
+vi.mock('framer-motion');
 
 function resizeFromEastEdge(card: HTMLElement, pointerId: number, deltaX: number) {
-  const { left, top, width, height } = mockRectForCard(card);
+  const { left, top, width, height } = mockRectForCard(card, 140, 120);
   const edgeX = left + width - 2;
   const midY = top + height / 2;
   fireEvent.pointerDown(card, { pointerId, button: 0, clientX: edgeX, clientY: midY });
@@ -59,51 +16,7 @@ function resizeFromEastEdge(card: HTMLElement, pointerId: number, deltaX: number
 }
 
 describe('App setup card size slider', () => {
-  beforeAll(() => {
-    class MockResizeObserver {
-      callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-
-      observe() {
-        this.callback(
-          [{ contentRect: { width: 1200, height: 800 } } as ResizeObserverEntry],
-          this as unknown as ResizeObserver
-        );
-      }
-
-      unobserve() {}
-
-      disconnect() {}
-    }
-
-    (globalThis as any).ResizeObserver = MockResizeObserver;
-    if (!URL.createObjectURL) {
-      (URL as any).createObjectURL = vi.fn(() => `blob:test-${Math.random()}`);
-    }
-    if (!URL.revokeObjectURL) {
-      (URL as any).revokeObjectURL = vi.fn();
-    }
-  });
-
-  beforeEach(async () => {
-    const persist = await import('./persist');
-    await persist.persistDeleteAll();
-    await seedTestProject();
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      const blob = new Blob(['cat'], { type: 'image/png' });
-      return new Response(blob, { status: 200 });
-    });
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
+  setupAppTests();
 
   it('shows the card size slider in setup only', async () => {
     await renderAppReady();

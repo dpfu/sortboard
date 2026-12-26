@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { cameraAt, defaultCameraView, type CameraView } from './camera';
-import { toPersistedWorkflow } from './boardSnapshot';
 import { replayStageIdAt, replayCardsAt, type ReplayIndex } from './replayIndex';
 import { visibleCardsForStage } from './widgetSort';
 import { buildStageSurfaceScene, type StageSurfaceScene } from './stageSurface';
@@ -63,10 +62,7 @@ export function useReplayScene(
   const hasReplayActivity =
     !!replayRecording &&
     (!!replayRecording.events?.length || replayRecording.segments.length > 0 || (replayRecording.cameraTrack?.length || 0) > 1 || (replayRecording.stackTrack?.length || 0) > 1);
-  const replayWorkflow = React.useMemo(() => {
-    if (!replayRecording) return null;
-    return toPersistedWorkflow(replayRecording.workflowAtStart);
-  }, [replayRecording]);
+  const replayWorkflow = replayRecording?.workflowAtStart;
   const replayActiveStageId = React.useMemo(
     () => (replayRecording && replayIndex ? replayStageIdAt(replayRecording, replayIndex, replayTimeMs) : null),
     [replayIndex, replayRecording, replayTimeMs]

@@ -1,7 +1,9 @@
 import type { Handoff } from './study/Handoff';
-import { normalizeEvents } from './recordingEvents';
+import { normalizeEvents, normalizePath } from './recordingEvents';
 import { nanoid } from 'nanoid';
-import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
+import { openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from 'idb';
+import { normalizeDurationSec } from './media';
+import { compareStackMembers } from './stacks';
 import { normalizeStudy, normalizeStudyRound, sameStudyMaterial, studyRecordings, studyMaterialIssue, studyResultsCsv, type StudyDefinition } from './study/model';
 import {
   sessionKey,
@@ -18,6 +20,7 @@ import {
   type SortTemplateId,
   type SortWorkflowData,
   type StackData,
+  type StaticMoveMember,
   type SortConfig,
   type TextCardColorKey,
   type WidgetLayoutMode,
@@ -165,14 +168,6 @@ const DEFAULT_TEXT_CARD_COLOR: TextCardColorKey = 'slate';
 
 let dbPromise: Promise<IDBPDatabase<SortboardDB>> | null = null;
 let resolvedDb: IDBPDatabase<SortboardDB> | null = null;
-let jsZipPromise: Promise<any> | null = null;
-
-async function loadJSZip() {
-  if (!jsZipPromise) {
-    jsZipPromise = import('jszip').then((module: any) => module.default ?? module);
-  }
-  return jsZipPromise;
-}
 
 function normalizeTags(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -193,11 +188,6 @@ function normalizeTextCardColor(value: unknown): TextCardColorKey {
   return DEFAULT_TEXT_CARD_COLOR;
 }
 
-function normalizeDurationSec(value: unknown) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
-  return Math.round(value * 100) / 100;
-}
-
 function normalizeOptionalString(value: unknown) {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
@@ -211,29 +201,16 @@ function normalizeCurrentCardLayoutMode(value: unknown): CardLayoutMode {
   return normalizeCardLayoutMode(value);
 }
 
-function normalizeCardCreatedAt(value: unknown, index: number) {
+function normalizeCreatedAt(value: unknown, index: number) {
   if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
     return Math.round(value);
   }
   return index + 1;
-}
-
-function normalizeStackId(value: unknown) {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  return trimmed || undefined;
 }
 
 function normalizeStackOrder(value: unknown) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
   return Math.floor(value);
-}
-
-function normalizeStackCreatedAt(value: unknown, index: number) {
-  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-    return Math.round(value);
-  }
-  return index + 1;
 }
 
 function normalizeSortTemplateId(value: unknown): SortTemplateId {
@@ -319,23 +296,15 @@ function normalizeQSortBuckets(value: unknown) {
   if (!Array.isArray(value) || value.length === 0) {
     throw new Error('Invalid current Q-Sort buckets');
   }
-  const next = value
-    .map((bucket, index) => {
-      if (!bucket || typeof bucket !== 'object') return null;
-      const raw = bucket as { id?: unknown; label?: unknown; capacity?: unknown };
-      const id = normalizeOptionalString(raw.id);
-      if (!id) return null;
-      return {
-        id,
-        label: normalizeOptionalString(raw.label) || `${index}`,
-        capacity:
-          typeof raw.capacity === 'number' && Number.isFinite(raw.capacity) && raw.capacity >= 0
-            ? Math.floor(raw.capacity)
-            : 0,
-      };
-    })
-    .filter((bucket): bucket is NonNullable<typeof bucket> => !!bucket);
-  return next;
+  const ids = new Set<string>();
+  return value.map((bucket, index) => {
+    const id = normalizeOptionalString(bucket?.id);
+    if (!id || ids.has(id) || !Number.isSafeInteger(bucket.capacity) || bucket.capacity < 0) {
+      throw new Error('Invalid current Q-Sort buckets');
+    }
+    ids.add(id);
+    return { id, label: normalizeOptionalString(bucket.label) || String(index), capacity: bucket.capacity };
+  });
 }
 
 function normalizeQSortLanes(value: unknown) {
@@ -383,7 +352,7 @@ function normalizeWorkflowWidget(widget: unknown, index: number, validStageIds: 
     kind,
     stageId,
     title: normalizeOptionalString(raw.title) || (kind === 'source' ? 'Source' : kind === 'category' ? `Target ${index + 1}` : kind === 'pre-sort' ? 'Pre-Sort' : 'Q-Sort'),
-    createdAt: normalizeStackCreatedAt(raw.createdAt, index),
+    createdAt: normalizeCreatedAt(raw.createdAt, index),
     ...normalizeWidgetRect(raw as Pick<BoardWidgetData, 'x' | 'y' | 'w' | 'h'>),
     z: typeof raw.z === 'number' && Number.isFinite(raw.z) ? Math.floor(raw.z) : 10 + index,
   };
@@ -451,11 +420,19 @@ function normalizePersistedWorkflow(
   if (widgets.length !== widgetsRaw.length || new Set(widgets.map((widget) => widget.id)).size !== widgets.length) {
     throw new Error('Invalid current workflow widgets');
   }
-  if (templateId !== 'open' && stages.length === 0) {
-    throw new Error('Invalid current workflow stages');
+  const kinds = stages.map(stage => stage.kind).join(',');
+  if (templateId === 'open' && (stages.length || widgets.length)) throw new Error('Invalid current Open workflow');
+  if ((templateId === 'closed' && kinds !== 'closed-sort') ||
+      (templateId === 'qsort' && kinds !== 'qsort' && kinds !== 'presort,qsort')) {
+    throw new Error('Workflow stages do not match sort type');
   }
-  if (templateId === 'open' && (stages.length > 0 || widgets.length > 0)) {
-    throw new Error('Invalid current Open workflow');
+  for (const stage of stages) {
+    const group = widgets.filter(widget => widget.stageId === stage.id);
+    const count = (kind: BoardWidgetData['kind']) => group.filter(widget => widget.kind === kind).length;
+    const valid = stage.kind === 'closed-sort' ? count('source') === 1 && count('category') === group.length - 1
+      : stage.kind === 'presort' ? group.length === 2 && count('source') === 1 && count('pre-sort') === 1
+      : group.length === 1 && count('qsort') === 1;
+    if (!valid) throw new Error('Workflow widgets do not match stage');
   }
   return {
     templateId,
@@ -491,7 +468,7 @@ export function createCardMetadata(
   };
 }
 
-function fallbackCardName(kind: CardData['kind'], index: number) {
+export function fallbackCardNameForKind(kind: CardData['kind'], index: number) {
   if (kind === 'text') return `${DEFAULT_TEXT_CARD_NAME} ${index + 1}`;
   if (kind === 'video') return `${DEFAULT_VIDEO_CARD_NAME} ${index + 1}`;
   return `${DEFAULT_IMAGE_CARD_NAME} ${index + 1}`;
@@ -534,17 +511,21 @@ function normalizePersistedCard(card: PersistedCardV1, index: number): Persisted
     throw new Error('Unsupported card kind');
   }
   const kind = card.kind;
+  if (!normalizeOptionalString(card.id) || ![card.x, card.y, card.z].every(Number.isFinite)) {
+    throw new Error('Invalid card identity or position');
+  }
+  if (kind !== 'text' && !normalizeOptionalString(card.assetId)) throw new Error('Missing media asset ID');
   return {
     id: card.id,
     kind,
-    createdAt: normalizeCardCreatedAt(card.createdAt, index),
+    createdAt: normalizeCreatedAt(card.createdAt, index),
     sizeScale: normalizeCardSizeScale(card.sizeScale),
-    stackId: normalizeStackId(card.stackId),
+    stackId: normalizeOptionalString(card.stackId),
     stackOrder: normalizeStackOrder(card.stackOrder),
     widgetAssignments: normalizeWidgetAssignments(card.widgetAssignments),
     assetId: kind === 'image' || kind === 'video' ? normalizeOptionalString(card.assetId) : undefined,
     posterAssetId: kind === 'video' ? normalizeOptionalString(card.posterAssetId) : undefined,
-    meta: normalizeCardMetadata(card.meta, fallbackCardName(kind, index), kind),
+    meta: normalizeCardMetadata(card.meta, fallbackCardNameForKind(kind, index), kind),
     x: card.x,
     y: card.y,
     z: card.z,
@@ -555,7 +536,7 @@ function normalizePersistedStack(stack: PersistedStackV1, index: number): Persis
   return {
     id: stack.id,
     name: stack.name?.trim() || `Stack ${index + 1}`,
-    createdAt: normalizeStackCreatedAt(stack.createdAt, index),
+    createdAt: normalizeCreatedAt(stack.createdAt, index),
   };
 }
 
@@ -579,19 +560,8 @@ function normalizePersistedStacks(stacks: PersistedStackV1[] | undefined) {
 }
 
 function normalizeCardStackMembership(cards: PersistedCardV1[], stacks: PersistedStackV1[]) {
-  const validStackIds = new Set(stacks.map((stack) => stack.id));
-  const nextCards = cards.map((card) =>
-    !card.stackId || !validStackIds.has(card.stackId)
-      ? {
-          ...card,
-          stackId: undefined,
-          stackOrder: undefined,
-        }
-      : card
-  );
-
   const idsByStack = new Map<string, PersistedCardV1[]>();
-  for (const card of nextCards) {
+  for (const card of cards) {
     if (!card.stackId) continue;
     const list = idsByStack.get(card.stackId) || [];
     list.push(card);
@@ -600,7 +570,7 @@ function normalizeCardStackMembership(cards: PersistedCardV1[], stacks: Persiste
 
   const filteredStacks = stacks.filter((stack) => (idsByStack.get(stack.id)?.length ?? 0) >= 2);
   const filteredIds = new Set(filteredStacks.map((stack) => stack.id));
-  const normalizedCards = nextCards.map((card) => {
+  const normalizedCards = cards.map((card) => {
     if (!card.stackId || !filteredIds.has(card.stackId)) {
       return {
         ...card,
@@ -612,16 +582,7 @@ function normalizeCardStackMembership(cards: PersistedCardV1[], stacks: Persiste
   });
 
   for (const stack of filteredStacks) {
-    const ordered = normalizedCards
-      .filter((card) => card.stackId === stack.id)
-      .sort((a, b) => {
-        return (
-          (a.stackOrder ?? Number.MAX_SAFE_INTEGER) - (b.stackOrder ?? Number.MAX_SAFE_INTEGER) ||
-          b.z - a.z ||
-          (a.createdAt ?? 0) - (b.createdAt ?? 0) ||
-          a.id.localeCompare(b.id)
-        );
-      });
+    const ordered = idsByStack.get(stack.id)!.sort(compareStackMembers);
     ordered.forEach((card, index) => {
       card.stackOrder = index;
     });
@@ -645,10 +606,9 @@ function normalizeBoardWorkflowState(
     throw new Error('Invalid active workflow stage');
   }
   const normalizedActiveStageId = requestedStageId || getDefaultActiveStageId(normalizedWorkflow) || undefined;
-  let nextCards = cards.map((card) => ({ ...card }));
+  let nextCards = cards;
 
   if (sortConfig.type !== 'open') {
-    const stageId = normalizedActiveStageId || getDefaultActiveStageId(normalizedWorkflow);
     const seedSource = getSeedSourceWidget(normalizedWorkflow, normalizedActiveStageId || undefined);
     if (seedSource) {
       nextCards = assignUnassignedCardsToWidgetZone(
@@ -657,11 +617,6 @@ function normalizeBoardWorkflowState(
         seedSource.widget.id
       ) as PersistedCardV1[];
     }
-    return {
-      cards: nextCards,
-      workflow: normalizedWorkflow,
-      activeStageId: stageId || undefined,
-    };
   }
 
   return {
@@ -678,29 +633,13 @@ function normalizeBoard(board: PersistedBoardV1): PersistedBoardV1 {
   if (!Array.isArray(board.cards) || !Array.isArray(board.stacks)) {
     throw new Error('Invalid current board');
   }
-  const sortConfig = normalizePersistedSortConfig(board.sortConfig);
-  const stackState = normalizeCardStackMembership(
-    normalizePersistedCards(board.cards),
-    normalizePersistedStacks(board.stacks)
-  );
-  const workflowState = normalizeBoardWorkflowState(
-    sortConfig,
-    stackState.cards,
-    board.workflow,
-    board.activeStageId
-  );
   return {
     version: 2,
     id: board.id,
     updatedAt: board.updatedAt,
-    sortConfig,
+    ...normalizeSetupSnapshot(board),
     cardW: board.cardW,
     cardH: board.cardH,
-    cardLayoutMode: normalizeCurrentCardLayoutMode(board.cardLayoutMode),
-    stacks: stackState.stacks,
-    workflow: workflowState.workflow,
-    activeStageId: workflowState.activeStageId,
-    cards: workflowState.cards,
     activeSessionId: normalizeOptionalString(board.activeSessionId),
   };
 }
@@ -730,36 +669,9 @@ function normalizeSetupSnapshot(snapshot: SetupSnapshotV1): SetupSnapshotV1 {
   };
 }
 
-function normalizePersistedCards(cards: PersistedCardV1[]) {
-  return cards.map((card, index) => normalizePersistedCard(card, index));
-}
-
-function normalizeRuntimeCard(card: CardData, index: number): CardData {
-  if (card.kind !== 'text' && card.kind !== 'image' && card.kind !== 'video') {
-    throw new Error('Unsupported card kind');
-  }
-  const kind = card.kind;
-  return {
-    id: card.id,
-    kind,
-    createdAt: normalizeCardCreatedAt(card.createdAt, index),
-    sizeScale: normalizeCardSizeScale(card.sizeScale),
-    stackId: normalizeStackId(card.stackId),
-    stackOrder: normalizeStackOrder(card.stackOrder),
-    widgetAssignments: normalizeWidgetAssignments(card.widgetAssignments),
-    meta: normalizeCardMetadata(card.meta, fallbackCardName(kind, index), kind),
-    x: card.x,
-    y: card.y,
-    z: card.z,
-    assetId: kind === 'image' || kind === 'video' ? normalizeOptionalString(card.assetId) : undefined,
-    src: kind === 'image' || kind === 'video' ? card.src : undefined,
-    posterAssetId: kind === 'video' ? normalizeOptionalString(card.posterAssetId) : undefined,
-    posterSrc: kind === 'video' ? card.posterSrc : undefined,
-  };
-}
-
-function normalizeRuntimeCards(cards: CardData[]) {
-  return cards.map((card, index) => normalizeRuntimeCard(card, index));
+export function normalizePersistedCards(cards: PersistedCardV1[]) {
+  if (new Set(cards.map(card => card.id)).size !== cards.length) throw new Error('Duplicate card ID');
+  return cards.map(normalizePersistedCard);
 }
 
 function normalizeCameraTrack(value: unknown, boardW: number, boardH: number): CameraKeyframe[] | undefined {
@@ -814,47 +726,31 @@ function normalizeCameraTrack(value: unknown, boardW: number, boardH: number): C
   return frames;
 }
 
-function normalizeRecording(recording: RecordingSession): RecordingSession {
+export function normalizeRecording(recording: RecordingSession): RecordingSession {
   if (!recording || recording.version !== 5) {
     throw new Error('Unsupported recording version');
   }
   if (!Array.isArray(recording.cardsAtStart) || !Array.isArray(recording.segments)) {
     throw new Error('Invalid current recording');
   }
-  const normalizeWidgetAssignmentChanges = (changes: unknown) =>
-    Array.isArray(changes)
-      ? changes
-          .filter((change) => change && typeof change === 'object' && typeof (change as { cardId?: unknown }).cardId === 'string')
-          .map((change) => {
-            const raw = change as { cardId: string; stageId?: unknown; assignment?: unknown };
-            return {
-              cardId: raw.cardId,
-              stageId: normalizeOptionalString(raw.stageId) || '',
-              assignment: (() => {
-                const normalized = normalizeWidgetAssignments(raw.stageId ? { [String(raw.stageId)]: raw.assignment } : {});
-                return raw.stageId ? normalized?.[String(raw.stageId)] : undefined;
-              })(),
-            };
-          })
-          .filter((change) => !!change.stageId)
-      : [];
-
-  const normalizeStaticMoveMembers = (members: unknown) =>
-    Array.isArray(members)
-      ? members
-          .filter((member) => member && typeof member === 'object' && typeof (member as { cardId?: unknown }).cardId === 'string')
-          .map((member) => ({
-            cardId: (member as { cardId: string }).cardId,
-            from: {
-              x: Number((member as { from?: { x?: unknown } }).from?.x) || 0,
-              y: Number((member as { from?: { y?: unknown } }).from?.y) || 0,
-            },
-            final: {
-              x: Number((member as { final?: { x?: unknown } }).final?.x) || 0,
-              y: Number((member as { final?: { y?: unknown } }).final?.y) || 0,
-            },
-          }))
-      : [];
+  const validTime = (time: unknown) => typeof time === 'string' && Number.isFinite(Date.parse(time));
+  if (recording.sessionId !== undefined && !normalizeOptionalString(recording.sessionId)) throw new Error('Invalid recording ID');
+  if (!validTime(recording.createdAt) || (recording.completedAt !== undefined && !validTime(recording.completedAt))) {
+    throw new Error('Invalid recording timestamp');
+  }
+  const cardsAtStart = normalizePersistedCards(recording.cardsAtStart);
+  const cardIds = new Set(cardsAtStart.map(card => card.id));
+  const cardId = (id: string) => {
+    if (!cardIds.has(id)) throw new Error('Unknown recording card');
+    return id;
+  };
+  const position = (point: { x: number; y: number }) => {
+    if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) throw new Error('Invalid recording coordinates');
+    return { x: point.x, y: point.y };
+  };
+  const move = (member: StaticMoveMember) => ({
+    cardId: cardId(member.cardId), from: position(member.from), final: position(member.final),
+  });
 
   const sortConfig = normalizePersistedSortConfig(recording.sortConfig);
   const workflowAtStart = normalizePersistedWorkflow(recording.workflowAtStart, sortConfig);
@@ -869,15 +765,23 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
   }
   const validStageIds = new Set(workflowAtStart.stages.map((stage) => stage.id));
   const segments = recording.segments.map((segment) => {
+    if (!normalizeOptionalString(segment.id) || !Number.isFinite(segment.t0) || segment.t0 < 0 ||
+        !Number.isFinite(segment.t1) || segment.t1 < segment.t0 ||
+        (segment.settleMs !== undefined && (!Number.isFinite(segment.settleMs) || segment.settleMs < 0))) {
+      throw new Error('Invalid recording segment');
+    }
+    const widgetAssignmentChanges = (segment.widgetAssignmentChanges ?? []).map(change => {
+      const stageId = normalizeOptionalString(change.stageId);
+      if (!stageId || !validStageIds.has(stageId)) throw new Error('Invalid recording widget assignment stage');
+      const assignment = normalizeWidgetAssignments({ [stageId]: change.assignment })?.[stageId];
+      if (change.assignment != null && !assignment) throw new Error('Invalid recorded assignment');
+      return { cardId: cardId(change.cardId), stageId, assignment };
+    });
     if (segment.type === 'stage-transition') {
       const fromStageId = normalizeOptionalString(segment.fromStageId);
       const toStageId = normalizeOptionalString(segment.toStageId);
       if (!fromStageId || !toStageId || !validStageIds.has(fromStageId) || !validStageIds.has(toStageId)) {
         throw new Error('Invalid recording stage transition');
-      }
-      const widgetAssignmentChanges = normalizeWidgetAssignmentChanges(segment.widgetAssignmentChanges);
-      if (widgetAssignmentChanges.some((change) => !validStageIds.has(change.stageId))) {
-        throw new Error('Invalid recording widget assignment stage');
       }
       return {
         type: 'stage-transition' as const,
@@ -886,39 +790,27 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
         toStageId,
         t0: segment.t0,
         t1: segment.t1,
-        members: normalizeStaticMoveMembers(segment.members),
+        members: segment.members.map(move),
         widgetAssignmentChanges,
         settleMs: segment.settleMs,
       };
     }
     if (segment.type === 'drag') {
-      const widgetAssignmentChanges = normalizeWidgetAssignmentChanges(segment.widgetAssignmentChanges);
-      if (widgetAssignmentChanges.some((change) => !validStageIds.has(change.stageId))) {
-        throw new Error('Invalid recording widget assignment stage');
-      }
+      if (!Array.isArray(segment.path)) throw new Error('Invalid drag path');
       return {
         type: 'drag' as const,
         ...(segment.input === 'keyboard' || segment.input === 'pointer' ? { input: segment.input } : {}),
         id: segment.id,
-        cardId: segment.cardId,
+        cardId: cardId(segment.cardId),
         t0: segment.t0,
         t1: segment.t1,
-        from: { x: segment.from.x, y: segment.from.y },
-        path: segment.path.map((sample) => [sample[0], sample[1], sample[2]] as const),
-        drop: { x: segment.drop.x, y: segment.drop.y },
-        final: { x: segment.final.x, y: segment.final.y },
-        groupMembers: Array.isArray(segment.groupMembers)
-          ? segment.groupMembers
-              .filter((member) => member && typeof member.cardId === 'string')
-              .map((member) => ({
-                cardId: member.cardId,
-                from: { x: member.from.x, y: member.from.y },
-                drop: { x: member.drop.x, y: member.drop.y },
-                final: { x: member.final.x, y: member.final.y },
-              }))
-          : undefined,
+        from: position(segment.from),
+        path: normalizePath(segment.path, segment.t0, segment.t1),
+        drop: position(segment.drop),
+        final: position(segment.final),
+        groupMembers: segment.groupMembers?.map(member => ({ ...move(member), drop: position(member.drop) })),
         widgetAssignmentChanges,
-        settleMembers: normalizeStaticMoveMembers(segment.settleMembers),
+        settleMembers: (segment.settleMembers ?? []).map(move),
         settleMs: segment.settleMs,
       };
     }
@@ -928,7 +820,7 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
   return {
     version: 5,
     createdAt: recording.createdAt,
-    ...(recording.events !== undefined ? { events: normalizeEvents(recording.events, new Set(recording.cardsAtStart.map(c => c.id))) } : {}),
+    ...(recording.events !== undefined ? { events: normalizeEvents(recording.events, cardIds) } : {}),
     ...(Number.isSafeInteger(recording.elapsedMs) && recording.elapsedMs! >= 0 ? { elapsedMs: recording.elapsedMs } : {}),
     ...(recording.sessionId ? { sessionId: recording.sessionId } : {}),
     ...(recording.completedAt ? { completedAt: recording.completedAt } : {}),
@@ -943,7 +835,7 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
     ...(layout ? { studyTextLayout: { promptHeight: layout.promptHeight, headerHeight: layout.headerHeight } } : {}),
     surfaceLayoutVersion: recording.surfaceLayoutVersion === 2 || recording.surfaceLayoutVersion === 3 || recording.surfaceLayoutVersion === 4 ? recording.surfaceLayoutVersion : undefined,
     studyRound: normalizeStudyRound(recording.studyRound),
-    cardsAtStart: normalizeRuntimeCards(recording.cardsAtStart),
+    cardsAtStart,
     segments,
     cameraTrack: normalizeCameraTrack(recording.cameraTrack, recording.boardW, recording.boardH),
     stackTrack: Array.isArray(recording.stackTrack) ? recording.stackTrack
@@ -951,10 +843,10 @@ function normalizeRecording(recording: RecordingSession): RecordingSession {
       .map(frame => ({
         tMs: Math.max(0, Math.round(frame.tMs)), stacks: normalizePersistedStacks(frame.stacks),
         cards: frame.cards.filter(card => card && typeof card.id === 'string').map(card => ({
-          id: card.id, stackId: normalizeStackId(card.stackId), stackOrder: normalizeStackOrder(card.stackOrder), z: Number(card.z) || 0,
+          id: cardId(card.id), stackId: normalizeOptionalString(card.stackId), stackOrder: normalizeStackOrder(card.stackOrder), z: Number(card.z) || 0,
         })),
       })).sort((a, b) => a.tMs - b.tMs) : undefined,
-  } as RecordingSession;
+  };
 }
 
 function getExtFromMime(mime: string) {
@@ -986,10 +878,6 @@ function hydrateAssetBlob(blob: Blob | ArrayBuffer, mime: string) {
   return new Blob([blob], { type: mime || 'application/octet-stream' });
 }
 
-async function cloneAssetBlobForStorage(blob: Blob) {
-  return blob.arrayBuffer();
-}
-
 function uniqueProjectName(base: string, existingNames: Set<string>) {
   const trimmed = base.trim() || 'Imported Project';
   if (!existingNames.has(trimmed)) return trimmed;
@@ -1000,15 +888,8 @@ function uniqueProjectName(base: string, existingNames: Set<string>) {
   return `${trimmed} (copy ${i})`;
 }
 
-function collectAssetIdsFromBoard(board: PersistedBoardV1, out: Set<string>) {
-  for (const c of board.cards) {
-    if ((c.kind === 'image' || c.kind === 'video') && c.assetId) out.add(c.assetId);
-    if (c.kind === 'video' && c.posterAssetId) out.add(c.posterAssetId);
-  }
-}
-
-function collectAssetIdsFromRecording(rec: RecordingSession, out: Set<string>) {
-  for (const c of rec.cardsAtStart) {
+function collectAssetIds(cards: CardData[], out: Set<string>) {
+  for (const c of cards) {
     if ((c.kind === 'image' || c.kind === 'video') && c.assetId) out.add(c.assetId);
     if (c.kind === 'video' && c.posterAssetId) out.add(c.posterAssetId);
   }
@@ -1033,9 +914,9 @@ function validateImportReferences(
 
   const declaredAssetIds = new Set(assets.map((asset) => asset.id));
   const referencedAssetIds = new Set<string>();
-  collectAssetIdsFromBoard(board, referencedAssetIds);
+  collectAssetIds(board.cards, referencedAssetIds);
   for (const session of sessions) {
-    collectAssetIdsFromRecording(session.recording, referencedAssetIds);
+    collectAssetIds(session.recording.cardsAtStart, referencedAssetIds);
   }
   for (const assetId of referencedAssetIds) {
     if (!declaredAssetIds.has(assetId)) {
@@ -1051,30 +932,33 @@ async function collectReferencedAssetIds(
 ) {
   const refs = new Set<string>();
   const boards = await boardsStore.getAll();
-  for (const board of boards) collectAssetIdsFromBoard(board, refs);
+  for (const board of boards) collectAssetIds(board.cards, refs);
 
   const sessions = await sessionsStore.getAll();
-  for (const session of sessions) collectAssetIdsFromRecording(session.recording, refs);
+  for (const session of sessions) collectAssetIds(session.recording.cardsAtStart, refs);
 
   const undoEntries = await setupUndoStore.getAll();
   for (const entry of undoEntries) {
-    for (const snapshot of entry.past) {
-      for (const card of snapshot.cards) {
-        if ((card.kind === 'image' || card.kind === 'video') && card.assetId) refs.add(card.assetId);
-        if (card.kind === 'video' && card.posterAssetId) refs.add(card.posterAssetId);
-      }
-    }
+    for (const snapshot of entry.past) collectAssetIds(snapshot.cards, refs);
   }
 
   return refs;
 }
 
-function sanitizeRecording(recording: RecordingSession): RecordingSession {
-  const normalized = normalizeRecording(recording);
-  return {
-    ...normalized,
-    cardsAtStart: normalized.cardsAtStart.map((c) => ({ ...c, src: undefined, posterSrc: undefined })),
-  };
+async function deleteUnreferenced(
+  assets: IDBPObjectStore<SortboardDB, StoreNames<SortboardDB>[], 'assets', 'readwrite'>,
+  refs: Set<string>
+) {
+  let removed = 0;
+  let cursor = await assets.openCursor();
+  while (cursor) {
+    if (!refs.has(cursor.key)) {
+      await cursor.delete();
+      removed++;
+    }
+    cursor = await cursor.continue();
+  }
+  return removed;
 }
 
 function normalizeSession(session: PersistedSessionV1): PersistedSessionV1 {
@@ -1096,21 +980,7 @@ function normalizeSession(session: PersistedSessionV1): PersistedSessionV1 {
     id: session.id,
     boardId: session.boardId,
     updatedAt: session.updatedAt,
-    recording: sanitizeRecording({ ...session.recording, sessionId: session.id }),
-  };
-}
-
-function remapRecordingAssetIds(recording: RecordingSession, assetIdMap: Map<string, string>, sessionId: string): RecordingSession {
-  const normalized = sanitizeRecording(recording);
-  return {
-    ...normalized,
-    sessionId,
-    cardsAtStart: normalized.cardsAtStart.map((c) => {
-      if (c.kind === 'text') return { ...c, src: undefined, posterSrc: undefined };
-      const mapped = c.assetId ? assetIdMap.get(c.assetId) : undefined;
-      const mappedPoster = c.kind === 'video' && c.posterAssetId ? assetIdMap.get(c.posterAssetId) : undefined;
-      return { ...c, src: undefined, posterSrc: undefined, assetId: mapped, posterAssetId: mappedPoster };
-    }),
+    recording: normalizeRecording({ ...session.recording, sessionId: session.id }),
   };
 }
 
@@ -1142,6 +1012,23 @@ function validateCurrentProject(value: unknown): asserts value is PersistedProje
   }
 }
 
+// Earlier imports allowed non-text study titles and blank labels. Keep affected local projects accessible.
+function storedStudy(study: StudyDefinition | undefined, id: string, title: string) {
+  if (!study) return undefined;
+  return {
+    ...study,
+    id: normalizeOptionalString(study.id) ? study.id : id,
+    title: normalizeOptionalString(study.title) ? study.title : title || 'Q-Sort',
+    scale: study.scale.map(s => normalizeOptionalString(s.label) ? s : { ...s, label: String(s.value) }),
+  };
+}
+
+function readStoredSession(row: PersistedSessionV1) {
+  const round = row.recording.studyRound;
+  if (round?.design) round.design = storedStudy(round.design, row.boardId, round.title);
+  return normalizeSession(row);
+}
+
 function normalizeProject(value: unknown): PersistedProjectV1 {
   validateCurrentProject(value);
   return {
@@ -1149,7 +1036,7 @@ function normalizeProject(value: unknown): PersistedProjectV1 {
     id: value.id,
     name: value.name,
     instructions: normalizeOptionalString(value.instructions),
-    study: normalizeStudy(value.study),
+    study: normalizeStudy(storedStudy(value.study, value.id, value.name)),
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
   };
@@ -1215,7 +1102,7 @@ export async function persistPutAsset(assetId: string, blob: Blob, mime = blob.t
   const val: PersistedAssetV1 = {
     version: 1,
     id: assetId,
-    blob: await cloneAssetBlobForStorage(blob),
+    blob: await blob.arrayBuffer(),
     mime,
     createdAt: Date.now(),
   };
@@ -1238,10 +1125,29 @@ export async function persistDeleteAsset(assetId: string) {
   await db.delete('assets', assetId);
 }
 
-export async function persistPutBoard(board: PersistedBoardV1) {
+// Synchronous IndexedDB exceptions do not abort earlier queued requests.
+async function commitWrites(tx: { done: Promise<void>; abort(): void }, queue: (requests: Promise<unknown>[]) => void) {
+  const requests: Promise<unknown>[] = [tx.done];
+  try {
+    queue(requests);
+    await Promise.all(requests);
+  } catch (error) {
+    try { tx.abort(); } catch { /* Already aborted by IndexedDB. */ }
+    await Promise.allSettled(requests);
+    throw error;
+  }
+}
+
+export type NewAsset = { id: string; blob: Blob; mime?: string };
+
+export async function persistPutBoard(board: PersistedBoardV1, assets: NewAsset[] = []) {
   const value = normalizeBoard(board);
+  // Finish all blob reads before opening the transaction. GC must see both the cards and their assets together.
+  const assetRows = assets.length ? await Promise.all(assets.map(async ({ id, blob, mime }): Promise<PersistedAssetV1> => ({
+    version: 1, id, blob: await blob.arrayBuffer(), mime: mime || blob.type || 'application/octet-stream', createdAt: Date.now(),
+  }))) : [];
   const db = resolvedDb ?? await getDB();
-  const tx = db.transaction(['boards', 'projects', 'sessions'], 'readwrite');
+  const tx = db.transaction(['boards', 'projects', 'sessions', 'assets'], 'readwrite');
   const boards = tx.objectStore('boards');
   const study = (await tx.objectStore('projects').get(board.id))?.study;
   if (study) {
@@ -1254,8 +1160,10 @@ export async function persistPutBoard(board: PersistedBoardV1) {
       }
     }
   }
-  await boards.put(value, board.id);
-  await tx.done;
+  await commitWrites(tx, requests => {
+    requests.push(boards.put(value, board.id));
+    for (const row of assetRows) requests.push(tx.objectStore('assets').put(row, row.id));
+  });
 }
 
 export async function persistGetBoard(boardId: BoardId) {
@@ -1274,20 +1182,23 @@ export async function persistPutSession(session: PersistedSessionV1) {
   const sessions = tx.objectStore('sessions');
   const current = await sessions.get(next.id);
   if (current) {
-    const prior = current.recording;
+    const prior = readStoredSession(current).recording;
     if (current.boardId !== next.boardId || prior.createdAt !== next.recording.createdAt ||
         prior.studyRound?.id !== next.recording.studyRound?.id) {
       throw new Error('Recording identity mismatch.');
     }
     if (prior.completedAt || prior.studyRound?.completedAt) {
-      if (JSON.stringify(normalizeSession(current).recording) === JSON.stringify(next.recording)) return;
+      if (JSON.stringify(prior) === JSON.stringify(next.recording)) return;
       throw new Error('Cannot overwrite a completed recording.');
     }
-    if ((prior.events?.length || 0) > (next.recording.events?.length || 0)) {
-      throw new Error('Cannot remove recorded interactions.');
+    const extendsTrack = (before: unknown[] = [], after: unknown[] = []) =>
+      before.length <= after.length && before.every((entry, i) => JSON.stringify(entry) === JSON.stringify(after[i]));
+    if (!extendsTrack(prior.events, next.recording.events)) {
+      throw new Error('Cannot remove or change recorded interactions.');
     }
     if ((prior.studyRound && !sameStudyMaterial(prior.cardsAtStart, next.recording.cardsAtStart)) ||
-        prior.segments.some((segment, i) => segment.id !== next.recording.segments[i]?.id)) {
+        !extendsTrack(prior.segments, next.recording.segments) || !extendsTrack(prior.stackTrack, next.recording.stackTrack) ||
+        !extendsTrack(prior.cameraTrack, next.recording.cameraTrack)) {
       throw new Error('Study material or saved progress has changed.');
     }
   }
@@ -1295,15 +1206,10 @@ export async function persistPutSession(session: PersistedSessionV1) {
   // recording has already been sealed. Commit both updates or neither.
   const projects = tx.objectStore('projects');
   const project = await projects.get(next.boardId);
-  try {
-    await sessions.put(next, next.id);
-    if (project) await projects.put({ ...project, updatedAt: Math.max(project.updatedAt, next.updatedAt) }, next.boardId);
-    await tx.done;
-  } catch (error) {
-    try { tx.abort(); } catch { /* Already aborted by IndexedDB. */ }
-    await tx.done.catch(() => {});
-    throw error;
-  }
+  await commitWrites(tx, requests => {
+    requests.push(sessions.put(next, next.id));
+    if (project) requests.push(projects.put({ ...project, updatedAt: Math.max(project.updatedAt, next.updatedAt) }, next.boardId));
+  });
 }
 
 export async function persistDeleteSession(sessionId: string) {
@@ -1320,19 +1226,13 @@ export async function persistDeleteSession(sessionId: string) {
 export async function persistListSessions(boardId: BoardId) {
   const db = await getDB();
   const sessions = await db.getAllFromIndex('sessions', 'byBoardId', boardId);
-  return sessions.map(normalizeSession);
+  return sessions.map(readStoredSession);
 }
 
 export async function persistListProjects() {
   const db = await getDB();
   const projects = await db.getAll('projects');
   return projects.map(normalizeProject).sort((a, b) => b.updatedAt - a.updatedAt);
-}
-
-export async function persistGetProject(projectId: string) {
-  const db = await getDB();
-  const project = await db.get('projects', projectId);
-  return project ? normalizeProject(project) : undefined;
 }
 
 export async function persistPutProject(project: PersistedProjectV1) {
@@ -1430,16 +1330,7 @@ export async function persistDeleteProject(projectId: string) {
 
   const refs = await collectReferencedAssetIds(boards, sessions, setupUndo);
 
-  let assetCursor = await assets.openCursor();
-  let removedAssets = 0;
-  while (assetCursor) {
-    const value = assetCursor.value as PersistedAssetV1;
-    if (!refs.has(value.id)) {
-      await assetCursor.delete();
-      removedAssets += 1;
-    }
-    assetCursor = await assetCursor.continue();
-  }
+  const removedAssets = await deleteUnreferenced(assets, refs);
 
   let activeProjectId: string | null = null;
   const active = (await meta.get('activeProjectId')) as PersistedMetaV1 | undefined;
@@ -1468,18 +1359,7 @@ export async function persistGarbageCollectUnreferencedAssets() {
   const setupUndo = tx.objectStore('setupUndo');
 
   const refs = await collectReferencedAssetIds(boards, sessions, setupUndo);
-  let removed = 0;
-
-  let cursor = await assets.openCursor();
-  while (cursor) {
-    const value = cursor.value as PersistedAssetV1;
-    if (!refs.has(value.id)) {
-      await cursor.delete();
-      removed += 1;
-    }
-    cursor = await cursor.continue();
-  }
-
+  const removed = await deleteUnreferenced(assets, refs);
   await tx.done;
   return { removed };
 }
@@ -1490,17 +1370,18 @@ export async function persistCreateStudyParticipant(project: PersistedProjectV1,
   const normalizedBoard = normalizeBoard(board);
   if (project.id !== board.id) throw new Error('The study project and board must match.');
   const tx = db.transaction(['projects', 'boards', 'meta'], 'readwrite');
-  await tx.objectStore('projects').put(normalizedProject, project.id);
-  await tx.objectStore('boards').put(normalizedBoard, board.id);
-  await tx.objectStore('meta').put({ key: 'activeProjectId', value: project.id }, 'activeProjectId');
-  if (handoff) await tx.objectStore('meta').put({ key: 'handoff', value: JSON.stringify(handoff) }, 'handoff');
-  await tx.done;
+  await commitWrites(tx, requests => {
+    requests.push(tx.objectStore('projects').put(normalizedProject, project.id));
+    requests.push(tx.objectStore('boards').put(normalizedBoard, board.id));
+    requests.push(tx.objectStore('meta').put({ key: 'activeProjectId', value: project.id }, 'activeProjectId'));
+    if (handoff) requests.push(tx.objectStore('meta').put({ key: 'handoff', value: JSON.stringify(handoff) }, 'handoff'));
+  });
 }
 
 export async function persistStudyRoundStart(board: PersistedBoardV1, recording: RecordingSession) {
   const db = await getDB();
   const normalizedBoard = normalizeBoard(board);
-  const normalizedRecording = sanitizeRecording(recording);
+  const normalizedRecording = normalizeRecording(recording);
   const tx = db.transaction(['projects', 'boards', 'sessions'], 'readwrite');
   const study = (await tx.objectStore('projects').get(board.id))?.study;
   const round = normalizedRecording.studyRound;
@@ -1513,12 +1394,13 @@ export async function persistStudyRoundStart(board: PersistedBoardV1, recording:
   if (selected.some(r => r?.studyRound?.id === round.id)) {
     throw new Error('This round has already started. Reload this project.');
   }
-  const issue = studyMaterialIssue(normalizedBoard.cards, [...selected, normalizedRecording]);
+  const issue = studyMaterialIssue(normalizedBoard.cards, [...selected, normalizedRecording], study);
   if (issue) throw new Error(issue);
   const id = sessionKey(recording);
-  await store.add({ version: 1, id, boardId: board.id, updatedAt: Date.now(), recording: normalizedRecording }, id);
-  await tx.objectStore('boards').put(normalizedBoard, board.id);
-  await tx.done;
+  await commitWrites(tx, requests => {
+    requests.push(store.add({ version: 1, id, boardId: board.id, updatedAt: Date.now(), recording: normalizedRecording }, id));
+    requests.push(tx.objectStore('boards').put(normalizedBoard, board.id));
+  });
 }
 
 export async function persistStudyDesign(project: PersistedProjectV1, board: PersistedBoardV1) {
@@ -1527,13 +1409,14 @@ export async function persistStudyDesign(project: PersistedProjectV1, board: Per
   const normalizedBoard = normalizeBoard(board);
   const db = await getDB();
   const tx = db.transaction(['projects', 'boards'], 'readwrite');
-  await tx.objectStore('projects').put(normalizedProject, project.id);
-  await tx.objectStore('boards').put(normalizedBoard, board.id);
-  await tx.done;
+  await commitWrites(tx, requests => {
+    requests.push(tx.objectStore('projects').put(normalizedProject, project.id));
+    requests.push(tx.objectStore('boards').put(normalizedBoard, board.id));
+  });
 }
 
 export async function persistExportProjectZip(projectId: string): Promise<Blob> {
-  const JSZip = await loadJSZip();
+  const { default: JSZip } = await import('jszip');
   const db = await getDB();
   const tx = db.transaction(['projects', 'boards', 'sessions', 'assets'], 'readonly');
   const rawProject = await tx.objectStore('projects').get(projectId);
@@ -1543,16 +1426,16 @@ export async function persistExportProjectZip(projectId: string): Promise<Blob> 
   }
   const project = normalizeProject(rawProject);
   const board = normalizeBoard(rawBoard);
-  const sessions = (await tx.objectStore('sessions').index('byBoardId').getAll(projectId)).map(normalizeSession);
+  const sessions = (await tx.objectStore('sessions').index('byBoardId').getAll(projectId)).map(readStoredSession);
 
   if (project.study) {
     const issue = studyMaterialIssue(board.cards, studyRecordings(project.study, sessions));
     if (issue) throw new Error(issue);
   }
   const assetIds = new Set<string>();
-  collectAssetIdsFromBoard(board, assetIds);
+  collectAssetIds(board.cards, assetIds);
   for (const session of sessions) {
-    collectAssetIdsFromRecording(session.recording, assetIds);
+    collectAssetIds(session.recording.cardsAtStart, assetIds);
   }
 
   const assets: ProjectExportAssetV1[] = [];
@@ -1596,7 +1479,7 @@ export async function persistExportProjectZip(projectId: string): Promise<Blob> 
 }
 
 export async function persistImportProjectZip(file: Blob): Promise<{ projectId: string }> {
-  const JSZip = await loadJSZip();
+  const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(await file.arrayBuffer());
   const manifestRaw = await zip.file('manifest.json')?.async('string');
   const projectRaw = await zip.file('project.json')?.async('string');
@@ -1620,6 +1503,7 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
     throw new Error('Invalid archive payload');
   }
   validateCurrentProject(importedProject);
+  const study = normalizeStudy(importedProject.study);
   validateCurrentExportAssets(importedAssets);
   const importedBoard = normalizeBoard(importedBoardRaw);
   const importedSessions = importedSessionsRaw.map(normalizeSession);
@@ -1631,14 +1515,20 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
   }
   validateImportReferences(importedBoard, importedSessions, importedAssets);
 
-  const importedAssetBlobs = new Map<string, Blob>();
+  const assetIdMap = new Map<string, string>();
+  const importedBlobs: PersistedAssetV1[] = [];
+  const now = Date.now();
   for (const item of importedAssets) {
     const sourceFile = zip.file(item.file);
     if (!sourceFile) {
       throw new Error(`Missing asset file: ${item.file}`);
     }
-    const blob = await sourceFile.async('blob');
-    importedAssetBlobs.set(item.id, normalizeAssetBlob(blob, item.mime || blob.type || 'application/octet-stream'));
+    const id = nanoid();
+    assetIdMap.set(item.id, id);
+    importedBlobs.push({
+      version: 1, id, mime: item.mime || 'application/octet-stream',
+      blob: await sourceFile.async('arraybuffer'), createdAt: now,
+    });
   }
 
   const db = await getDB();
@@ -1647,23 +1537,12 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
 
   const projectId = nanoid();
   const projectName = uniqueProjectName(importedProject.name || 'Imported Project', existingProjectNames);
-  const now = Date.now();
 
-  const assetIdMap = new Map<string, string>();
-  const importedBlobs = new Map<string, { id: string; mime: string; blob: ArrayBuffer }>();
-  for (const item of importedAssets) {
-    const blob = importedAssetBlobs.get(item.id);
-    if (!blob) {
-      throw new Error(`Missing asset payload: ${item.file}`);
-    }
-    const id = nanoid();
-    assetIdMap.set(item.id, id);
-    importedBlobs.set(item.id, {
-      id,
-      mime: item.mime || blob.type || 'application/octet-stream',
-      blob: await cloneAssetBlobForStorage(blob),
-    });
-  }
+  const remapCard = (card: CardData) => ({
+    ...card,
+    assetId: card.assetId ? assetIdMap.get(card.assetId) : undefined,
+    posterAssetId: card.posterAssetId ? assetIdMap.get(card.posterAssetId) : undefined,
+  });
 
   const sessionIdMap = new Map<string, string>();
   // The new project namespace isolates repeated imports. Keep tie-breaking order
@@ -1677,25 +1556,15 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
       id: sessionId,
       boardId: projectId,
       updatedAt: session.updatedAt,
-      recording: remapRecordingAssetIds(session.recording, assetIdMap, sessionId),
+      recording: { ...session.recording, sessionId, cardsAtStart: session.recording.cardsAtStart.map(remapCard) },
     };
   });
 
   const remappedBoard: PersistedBoardV1 = {
     ...importedBoard,
-    version: 2,
     id: projectId,
     updatedAt: now,
-    cardLayoutMode: normalizeCurrentCardLayoutMode(importedBoard.cardLayoutMode),
-    stacks: importedBoard.stacks,
-    cards: importedBoard.cards.map((c) => {
-      if (c.kind === 'text') return { ...c, assetId: undefined, posterAssetId: undefined };
-      return {
-        ...c,
-        assetId: c.assetId ? assetIdMap.get(c.assetId) : undefined,
-        posterAssetId: c.kind === 'video' && c.posterAssetId ? assetIdMap.get(c.posterAssetId) : undefined,
-      };
-    }),
+    cards: importedBoard.cards.map(remapCard),
     activeSessionId: importedBoard.activeSessionId ? sessionIdMap.get(importedBoard.activeSessionId) : undefined,
   };
 
@@ -1704,7 +1573,7 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
     id: projectId,
     name: projectName,
     instructions: normalizeOptionalString(importedProject.instructions),
-    study: normalizeStudy(importedProject.study),
+    study,
     createdAt: importedProject.createdAt,
     updatedAt: now,
   };
@@ -1716,28 +1585,13 @@ export async function persistImportProjectZip(file: Blob): Promise<{ projectId: 
   const assets = tx.objectStore('assets');
   const meta = tx.objectStore('meta');
 
-  projects.put(project, project.id);
-  boards.put(remappedBoard, remappedBoard.id);
-
-  for (const item of remappedSessions) {
-    sessions.add(item, item.id);
-  }
-
-  for (const item of importedBlobs.values()) {
-    assets.put(
-      {
-        version: 1,
-        id: item.id,
-        mime: item.mime,
-        blob: item.blob,
-        createdAt: now,
-      },
-      item.id
-    );
-  }
-
-  meta.put({ key: 'activeProjectId', value: projectId }, 'activeProjectId');
-  await tx.done;
+  await commitWrites(tx, requests => {
+    requests.push(projects.add(project, project.id));
+    requests.push(boards.add(remappedBoard, remappedBoard.id));
+    for (const item of remappedSessions) requests.push(sessions.add(item, item.id));
+    for (const item of importedBlobs) requests.push(assets.add(item, item.id));
+    requests.push(meta.put({ key: 'activeProjectId', value: projectId }, 'activeProjectId'));
+  });
 
   return { projectId };
 }

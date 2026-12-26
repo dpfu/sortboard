@@ -24,6 +24,14 @@ export const eventLabels: Record<RecordingEvent['type'], string> = {
   resume: 'Sorting resumed',
 };
 
+export function normalizePath(path: TraceSample[], start: number, end: number): TraceSample[] {
+  return path.map((point, index) => {
+    if (!Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite) ||
+        point[0] < start || point[0] > end || (index && point[0] < path[index - 1][0])) throw new Error('Invalid drop path.');
+    return [point[0], point[1], point[2]];
+  });
+}
+
 export function normalizeEvents(events: RecordingEvent[], ids: Set<string>) {
   if (!Array.isArray(events)) throw new Error('Invalid recording events.');
   return events.map((e, i): RecordingEvent => {
@@ -38,11 +46,7 @@ export function normalizeEvents(events: RecordingEvent[], ids: Set<string>) {
     if (type === 'preview-open' || type === 'preview-close') return { type, tMs, cardId: e.cardId };
     if (!('path' in e) || !Array.isArray(e.path) || !e.path.length ||
         (e.input !== 'keyboard' && e.input !== 'pointer')) throw new Error('Invalid drop attempt.');
-    const path = e.path.map((point, index): TraceSample => {
-      if (!Array.isArray(point) || point.length !== 3 || !point.every(Number.isFinite) ||
-          point[0] < 0 || point[0] > tMs || (index && point[0] < e.path[index - 1][0])) throw new Error('Invalid drop path.');
-      return [point[0], point[1], point[2]];
-    });
+    const path = normalizePath(e.path, 0, tMs);
     return { type, tMs, cardId: e.cardId, input: e.input, path };
   });
 }

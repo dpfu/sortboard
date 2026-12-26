@@ -1,8 +1,15 @@
-import { configureQSort, openProjectMenu } from './helpers/app';
 import { expect, test, type Page, type Locator } from '@playwright/test';
 import fs from 'node:fs/promises';
 import JSZip from 'jszip';
-import { cards, exportProjectZip, importProjectZip, openFreshApp } from './helpers/app';
+import {
+  cards,
+  configureQSort,
+  exportProjectZip,
+  importProjectZip,
+  openFreshApp,
+  openProjectMenu,
+  seekReplayToEnd,
+} from './helpers/app';
 
 async function openDemos(page: Page, type: string) {
   const projectMenu = page.getByRole('button', { name: 'Project menu', exact: true });
@@ -37,7 +44,8 @@ for (const [type, count] of [['Open sort', 60], ['Closed sort', 15], ['Q-Sort', 
     await expect(page.locator('.projectInstructions')).toContainText(type === 'Q-Sort' ? 'Rank the images' : type === 'Closed sort' ? 'Sort each image' : 'Arrange the images');
     await page.reload();
     await expect(cards(page)).toHaveCount(count);
-    await expect.poll(() => cards(page).locator('img').evaluateAll(images => images.every(image => image.complete && image.naturalWidth > 0))).toBe(true);
+    await expect(cards(page).locator('img')).toHaveCount(count);
+    await expect.poll(() => cards(page).locator('img').evaluateAll(images => images.every(image => image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0))).toBe(true);
     if (type === 'Q-Sort') await configureQSort(page);
     await page.getByRole('button', { name: 'Start sorting' }).click();
     await expect(page.locator('.layout--sort')).toBeVisible();
@@ -122,8 +130,7 @@ test('completes the 24-image Q-Sort demo and exports its replay', async ({ page 
   await page.getByRole('button', { name: /Recordings \(/ }).click();
   await page.getByTestId('replay-sessions').getByRole('button').first().click();
   await expect(page.getByText('49 recorded actions', { exact: true })).toBeVisible();
-  await page.getByTestId('replay-timeline').focus();
-  await page.keyboard.press('End');
+  await seekReplayToEnd(page);
   await expect(page.locator('.widgetBucket__meta')).toHaveText(counts);
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Export project', exact: true }).click();

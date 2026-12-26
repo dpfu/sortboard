@@ -1,16 +1,22 @@
-import { configureQSort, openProjectMenu } from './helpers/app';
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import {
+  activeBoard,
   cardFromTop,
   cards,
+  configureQSort,
+  dragMouseFromTo,
   exportProjectZip,
   gotoApp,
   handleDialog,
   importProjectZip,
   openFreshApp,
+  openProjectMenu,
   resetAppState,
   selectedProjectName,
+  storedRecording,
+  testIdOf,
   waitForAppReady,
+  waitForStableBox,
 } from './helpers/app';
 
 const VIEWPORT_HEIGHT = 720;
@@ -27,47 +33,10 @@ function intersectBox(a: Box, b: Box) {
   return { left, top, right, bottom, width: right - left, height: bottom - top };
 }
 
-async function testIdOf(locator: Locator) {
-  const testId = await locator.getAttribute('data-testid');
-  if (!testId) throw new Error('Expected locator to have a data-testid');
-  return testId;
-}
-
 async function allCardTestIds(page: Page) {
   return cards(page).evaluateAll((elements) =>
     elements.map((element) => element.getAttribute('data-testid')).filter((value): value is string => !!value)
   );
-}
-
-async function waitForStableBox(locator: Locator, label: string) {
-  let previousKey = '';
-  let stableSamples = 0;
-  await expect
-    .poll(async () => {
-      const box = await locator.boundingBox();
-      if (!box) {
-        previousKey = '';
-        stableSamples = 0;
-        return false;
-      }
-      const key = [box.x, box.y, box.width, box.height].map(Math.round).join(':');
-      stableSamples = key === previousKey ? stableSamples + 1 : 1;
-      previousKey = key;
-      return stableSamples >= 3;
-    }, { message: `wait for ${label} to finish reflowing` })
-    .toBe(true);
-}
-
-async function scrollCardIntoView(page: Page, card: Locator) {
-  await card.scrollIntoViewIfNeeded();
-  await waitForStableBox(card, (await card.getAttribute('data-testid')) || 'card');
-  const board = page.getByTestId('board-root');
-  await expect
-    .poll(async () => {
-      const [boardBox, cardBox] = await Promise.all([board.boundingBox(), card.boundingBox()]);
-      return !!boardBox && !!cardBox && !!intersectBox(boardBox, cardBox);
-    }, { message: 'card is reachable in the visible board viewport' })
-    .toBe(true);
 }
 
 async function dragVisibleCardToTarget(
@@ -124,17 +93,7 @@ async function dragVisibleCardToTarget(
     y: targetTop <= targetBottom ? (targetTop + targetBottom) / 2 : visibleTarget.top + visibleTarget.height / 2,
   };
 
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  try {
-    await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2);
-    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
-    await onLift?.();
-    await page.mouse.move(to.x, to.y);
-    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
-  } finally {
-    await page.mouse.up();
-  }
+  await dragMouseFromTo(page, from, to, onLift);
 }
 
 async function allCardsAreInsideCanvas(page: Page) {
@@ -190,7 +149,7 @@ for (const width of REGRESSION_WIDTHS) {
   });
 }
 
-test('@smoke flushes a pending card edit before switching projects', async ({ page }) => {
+test('@smoke preserves a card edit across project switches', async ({ page }) => {
   await page.setViewportSize({ width: 980, height: VIEWPORT_HEIGHT });
   await openFreshApp(page);
 
@@ -214,7 +173,7 @@ test('@smoke flushes a pending card edit before switching projects', async ({ pa
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Saved before project switch');
 });
 
-test('@smoke flushes a pending card edit before reload', async ({ page }) => {
+test('@smoke preserves a card edit across immediate reload', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: VIEWPORT_HEIGHT });
   await openFreshApp(page);
 
@@ -226,19 +185,43 @@ test('@smoke flushes a pending card edit before reload', async ({ page }) => {
   await expect(page.getByLabel('Notes', { exact: true })).toHaveValue('Saved before reload');
 });
 
-test('@smoke shows save failures after import and recovers a pending card edit after reload', async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: VIEWPORT_HEIGHT });
-  await openFreshApp(page);
-
+async function interruptBoardWrites(page: Page) {
   await page.evaluate(() => {
     const originalPut = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (...args) {
+    IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: Parameters<typeof originalPut>) {
       if (this.name === 'boards') {
         throw new DOMException('Simulated interrupted board save', 'AbortError');
       }
       return originalPut.apply(this, args);
     } as typeof IDBObjectStore.prototype.put;
   });
+}
+
+test('recovers both new text cards after interrupted writes without duplicating them', async ({ page }) => {
+  await resetAppState(page);
+  await gotoApp(page);
+  await page.getByRole('button', { name: /Start with a blank project/ }).click();
+  const add = page.getByRole('button', { name: 'Text card', exact: true });
+  await expect(page.getByRole('dialog', { name: 'Welcome to SortBoard' })).toHaveCount(0);
+  await expect(add).toBeEnabled();
+  await interruptBoardWrites(page);
+  await add.dblclick();
+  await expect(cards(page)).toHaveCount(2);
+  const ids = await allCardTestIds(page);
+  expect(new Set(ids).size).toBe(2);
+  await expect(page.getByTestId('project-status')).toContainText("Couldn’t save your latest changes");
+  await page.reload();
+  await expect.poll(() => allCardTestIds(page)).toEqual(ids);
+  await expect.poll(async () => (await activeBoard(page))?.cards.map(c => 'card-' + c.id)).toEqual(ids);
+  await page.reload();
+  await expect.poll(() => allCardTestIds(page)).toEqual(ids);
+});
+
+test('@smoke shows save failures after import and recovers a pending card edit after reload', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: VIEWPORT_HEIGHT });
+  await openFreshApp(page);
+
+  await interruptBoardWrites(page);
 
   const cardTestId = await editTopCard(page, 'Notes', 'Recovered after reload');
   await expect(page.getByTestId('project-status')).toContainText("Couldn’t save your latest changes");
@@ -249,7 +232,7 @@ test('@smoke shows save failures after import and recovers a pending card edit a
   await expect(page.getByLabel('Notes', { exact: true })).toHaveValue('Recovered after reload');
 });
 
-test('@smoke flushes a pending card edit before sorting starts', async ({ page }) => {
+test('@smoke includes the latest card edit in the recording at sort start', async ({ page }) => {
   await page.setViewportSize({ width: 981, height: VIEWPORT_HEIGHT });
   await openFreshApp(page);
 
@@ -257,6 +240,8 @@ test('@smoke flushes a pending card edit before sorting starts', async ({ page }
   await closeDetailsDrawerIfPresent(page);
   await page.getByRole('button', { name: 'Start sorting' }).click();
   await expect(page.getByTestId('recording-status')).toBeVisible();
+  await expect.poll(async () => (await storedRecording(page))?.cardsAtStart
+    .find(card => 'card-' + card.id === cardTestId)?.meta.name).toBe('Saved before sort start');
   await expect(page.getByRole('button', { name: 'Finish sorting' })).toBeVisible();
   await handleDialog(page, () => page.getByRole('button', { name: 'Leave sorting' }).click(), {
     messageIncludes: 'This unfinished session will not be available for replay.',
@@ -269,7 +254,7 @@ test('@smoke flushes a pending card edit before sorting starts', async ({ page }
   await expect(page.getByLabel('Name', { exact: true })).toHaveValue('Saved before sort start');
 });
 
-test('@smoke flushes a pending card edit into an immediate project export', async ({ page }, testInfo) => {
+test('@smoke includes a card edit in an immediate project export', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: VIEWPORT_HEIGHT });
   await openFreshApp(page);
 
@@ -304,7 +289,7 @@ test('@smoke keeps all 24 cards reachable through a closed-sort workflow', async
 
   for (const [index, cardTestId] of cardTestIds.slice().reverse().entries()) {
     const card = page.getByTestId(cardTestId);
-    await scrollCardIntoView(page, card);
+    await card.scrollIntoViewIfNeeded();
     await dragVisibleCardToTarget(page, card, category);
     await expect(category.locator('.boardSurface__count')).toHaveText(String(index + 1));
     await expect(source.locator('.boardSurface__count')).toHaveText(String(cardTestIds.length - index - 1));
@@ -340,15 +325,13 @@ test('@smoke moves all 24 cards through Q-Sort pre-sort and reaches the outer bu
   await expect.poll(() => board.evaluate((element) => getComputedStyle(element).overflowY)).toBe('auto');
   await expect.poll(() => allCardsAreInsideCanvas(page)).toBe(true);
 
-  const laneCardIds: string[][] = [[], []];
   const laneCounts = [0, 0];
   for (const [index, cardTestId] of cardTestIds.slice().reverse().entries()) {
     const card = page.getByTestId(cardTestId);
-    await scrollCardIntoView(page, card);
+    await card.scrollIntoViewIfNeeded();
     const targetIndex = index % 2;
     const target = preSortSurfaces.nth(targetIndex);
     await dragVisibleCardToTarget(page, card, target);
-    laneCardIds[targetIndex].push(cardTestId);
     laneCounts[targetIndex] += 1;
     await expect(target.locator('.boardSurface__count')).toHaveText(String(laneCounts[targetIndex]));
     await expect(source.locator('.boardSurface__count')).toHaveText(String(cardTestIds.length - index - 1));
@@ -381,9 +364,9 @@ test('@smoke moves all 24 cards through Q-Sort pre-sort and reaches the outer bu
   }
   const outerCapacity = Number(outerCapacityMatch[1]);
 
-  const laneWithCards = laneCardIds.findIndex((ids) => ids.length > 0);
-  expect(laneWithCards).toBeGreaterThanOrEqual(0);
-  const exposedCard = page.getByTestId(laneCardIds[laneWithCards].at(-1)!);
+  // Reverse traversal alternates lanes, ending with card 1 in lane 0 and card 0 in lane 1.
+  const laneWithCards = 0;
+  const exposedCard = page.getByTestId(cardTestIds[1]);
   const compactCardBox = await exposedCard.boundingBox();
   expect(compactCardBox).toBeTruthy();
   await dragVisibleCardToTarget(page, exposedCard, outerBucket, async () => {
@@ -392,16 +375,14 @@ test('@smoke moves all 24 cards through Q-Sort pre-sort and reaches the outer bu
       .toBeGreaterThan((compactCardBox?.width || 0) * 1.5);
   });
   await expect(outerBucket.locator('.widgetBucket__meta')).toHaveText(`1 / ${outerCapacity}`);
-  const snappedCardBox = await exposedCard.boundingBox();
-  const outerBucketBox = await outerBucket.boundingBox();
-  const occupiedSlotBox = await outerBucket.locator('[data-testid^="qsort-slot-"]').first().boundingBox();
-  expect(snappedCardBox).toBeTruthy();
-  expect(outerBucketBox).toBeTruthy();
-  expect(occupiedSlotBox).toBeTruthy();
-  expect((snappedCardBox?.width || Infinity)).toBeLessThan(outerBucketBox?.width || 0);
-  const snappedCenterX = (snappedCardBox?.x || 0) + (snappedCardBox?.width || 0) / 2;
-  const slotCenterX = (occupiedSlotBox?.x || 0) + (occupiedSlotBox?.width || 0) / 2;
-  expect(Math.abs(snappedCenterX - slotCenterX)).toBeLessThan(2);
+  const slot = outerBucket.locator('.widgetBucket__slot.is-occupied');
+  await expect(slot).toHaveCount(1);
+  await expect.poll(async () => {
+    const [card, bucket, occupied] = await Promise.all([exposedCard.boundingBox(), outerBucket.boundingBox(), slot.boundingBox()]);
+    if (!card || !bucket || !occupied || card.width >= bucket.width) return Infinity;
+    return Math.max(Math.abs(card.x + card.width / 2 - occupied.x - occupied.width / 2),
+      Math.abs(card.y + card.height / 2 - occupied.y - occupied.height / 2));
+  }).toBeLessThan(2);
   await expect(page.locator('[data-testid^="qsort-lane-"]').nth(laneWithCards).locator('.boardSurface__count')).toHaveText(
     String(laneCounts[laneWithCards] - 1)
   );

@@ -10,8 +10,16 @@ describe('demo project preparation', () => {
       const board = buildDemoBoard(preset, Array.from({length: count}, (_, i) => ({...image,id:String(i)})));
       const qsort = board.workflow.widgets.find(widget => widget.kind === 'qsort')!;
       expect(qsort.kind === 'qsort' && qsort.buckets.reduce((sum,bucket) => sum+bucket.capacity,0)).toBe(count);
-      expect(board.cards.every(card => !!card.widgetAssignments?.[board.activeStageId!])).toBe(true);
+      expect(board.cards.map(card => card.id)).toEqual(Array.from({ length: count }, (_, index) => String(index)));
+      const source = board.workflow.widgets.find(widget => widget.kind === 'source')!;
+      for (const card of board.cards) expect(card.widgetAssignments?.[board.activeStageId!]?.widgetId).toBe(source.id);
     }
+  });
+  it('honors cancellation while the ZIP is being created', async () => {
+    const controller = new AbortController();
+    const catalog: DemoCatalog = { version: 1, images: [], presets: [preset] };
+    await expect(createDemoArchive(catalog, preset, new Set(), controller.signal, () => controller.abort()))
+      .rejects.toMatchObject({ name: 'AbortError' });
   });
   it('rejects corrupted image downloads before producing an import archive', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(new Uint8Array([1,2,3]))));

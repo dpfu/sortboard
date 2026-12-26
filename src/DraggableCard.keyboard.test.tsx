@@ -5,33 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DraggableCard } from './DraggableCard';
 import type { CardData, Mode } from './types';
 
-vi.mock('framer-motion', () => ({
-  motion: {
-    div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) => {
-      const {
-        drag: _drag,
-        dragControls: _dragControls,
-        dragListener: _dragListener,
-        dragConstraints: _dragConstraints,
-        dragMomentum: _dragMomentum,
-        dragElastic: _dragElastic,
-        initial: _initial,
-        animate: _animate,
-        transition: _transition,
-        whileDrag: _whileDrag,
-        onDrag: _onDrag,
-        onDragStart: _onDragStart,
-        onDragEnd: _onDragEnd,
-        ...domProps
-      } = props as Record<string, unknown>;
-      return React.createElement('div', { ...domProps, ref });
-    }),
-  },
-  useMotionValue: () => ({ set: () => undefined }),
-  useSpring: (value: unknown) => value,
-  useReducedMotion: () => false,
-  useDragControls: () => ({ start: () => undefined }),
-}));
+vi.mock('framer-motion');
 
 const card: CardData = {
   id: 'card-one',
@@ -58,7 +32,7 @@ function renderCard(
     onMoveEnd: vi.fn(),
     ...overrides,
   };
-  return { ...render(<DraggableCard {...props} />), props };
+  render(<DraggableCard {...props} />);
 }
 
 afterEach(cleanup);
@@ -78,6 +52,19 @@ describe('DraggableCard keyboard interaction', () => {
     expect(allowedDefault).toBe(false);
     expect(onSelectCard).toHaveBeenNthCalledWith(2, 'card-one', { toggle: true });
     expect(element.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('ignores a secondary button over a selected resize edge', () => {
+    const onBringToFront = vi.fn();
+    const onResizeStart = vi.fn();
+    renderCard('setup', { isSelected: true, onBringToFront, onResizeStart });
+    const element = screen.getByTestId('card-card-one');
+    vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 120));
+    fireEvent.pointerDown(element, { button: 2, clientX: 199, clientY: 40 });
+    expect(onResizeStart).not.toHaveBeenCalled();
+    expect(onBringToFront).not.toHaveBeenCalled();
+    fireEvent.pointerDown(element, { button: 0, clientX: 199, clientY: 40 });
+    expect(onResizeStart).toHaveBeenCalledOnce();
   });
 
   it('supports synthetic button activation without duplicating pointer selection', () => {

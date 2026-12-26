@@ -1,66 +1,16 @@
 /** @vitest-environment jsdom */
-import 'fake-indexeddb/auto';
+import { setupAppTests, getActiveBoard } from './testFixtures/app';
 import { seedTestProject } from './testFixtures/project';
-import * as React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-vi.mock('framer-motion', () => {
-  return {
-    motion: {
-      div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) =>
-        React.createElement('div', { ...props, ref })
-      ),
-    },
-    useMotionValue: () => ({ set: () => undefined }),
-    useSpring: (value: unknown) => value,
-    useReducedMotion: () => false,
-    useDragControls: () => ({ start: () => undefined }),
-  };
-});
+vi.mock('framer-motion');
 
 describe('App project creation', () => {
-  beforeAll(() => {
-    class MockResizeObserver {
-      callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-
-      observe() {
-        this.callback(
-          [{ contentRect: { width: 1200, height: 800 } } as ResizeObserverEntry],
-          this as unknown as ResizeObserver
-        );
-      }
-
-      unobserve() {}
-
-      disconnect() {}
-    }
-
-    (globalThis as any).ResizeObserver = MockResizeObserver;
-    if (!URL.createObjectURL) {
-      (URL as any).createObjectURL = vi.fn(() => `blob:test-${Math.random()}`);
-    }
-    if (!URL.revokeObjectURL) {
-      (URL as any).revokeObjectURL = vi.fn();
-    }
-  });
-
-  beforeEach(async () => {
-    const persist = await import('./persist');
-    await persist.persistDeleteAll();
-    vi.restoreAllMocks();
+  setupAppTests({ seed: false });
+  beforeEach(() => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Demo project must not fetch media'));
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    cleanup();
   });
 
   it('creates and selects a new project from setup controls', async () => {
@@ -75,7 +25,8 @@ describe('App project creation', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(screen.getByRole('button', { name: 'Project menu' }).getAttribute('title')).toBe('Project 1'));
     expect(await persist.persistListProjects()).toHaveLength(1);
-    expect((await persist.persistGetBoard((await persist.persistGetActiveProjectId())!))?.cards).toHaveLength(0);
+    const first = await getActiveBoard();
+    expect(first.cards).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: 'Project menu' }));
     const select = screen.getByLabelText('Select project') as HTMLSelectElement;
     await waitFor(() => {
@@ -93,10 +44,10 @@ describe('App project creation', () => {
 
     // Choosing a blank project never loads the optional demo library.
     expect(globalThis.fetch).not.toHaveBeenCalled();
-    expect(console.info).toHaveBeenCalledWith('[projects] create start', expect.any(Object));
-    await waitFor(() => {
-      expect(console.info).toHaveBeenCalledWith('[projects] create success', expect.any(Object));
-    });
+    const second = await getActiveBoard();
+    expect(second.id).not.toBe(first.id);
+    expect(second.cards).toHaveLength(0);
+    expect((await persist.persistListProjects()).map(p => p.id).sort()).toEqual([first.id, second.id].sort());
   }, 10000);
 
   it('returns to the welcome choices when the optional demo library fails', async () => {

@@ -121,5 +121,7 @@ export async function createDemoArchive(
   zip.file('sessions.json', '[]');
   zip.file('assets.json', JSON.stringify(images.map(image => ({ id: image.id, mime: 'image/webp', file: `assets/${image.id}.webp` }))));
   onProgress('Creating your local project...');
-  return zip.generateAsync({ type: 'blob', compression: 'STORE' });
+  const archive = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+  signal.throwIfAborted();
+  return archive;
 }

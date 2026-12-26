@@ -19,6 +19,15 @@ describe('camera recovery journal', () => {
     expect(recoverCameraTrack('board-a', newer)).toBe(newer);
   });
 
+  it('never splices a divergent or out-of-order camera tail into a saved track', () => {
+    const saved = recording(3);
+    journalCameraTrack('board', { ...recording(4), cameraTrack: [frames[0], frames[1], frames[1], frames[3]] }, 1);
+    expect(recoverCameraTrack('board', saved)).toBe(saved);
+    discardCameraJournal('board', 'session-a');
+    journalCameraTrack('board', { ...recording(4), cameraTrack: [...saved.cameraTrack!, frames[0]] }, 3);
+    expect(recoverCameraTrack('board', saved)).toBe(saved);
+  });
+
   it('keeps points captured while an older checkpoint is in flight', () => {
     journalCameraTrack('board-a', recording(3), 1);
     const inFlight = recording(3);

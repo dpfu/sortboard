@@ -35,15 +35,19 @@ export function discardCameraJournal(boardId: string, sessionId: string) {
   try { window.sessionStorage.removeItem(key(boardId, sessionId)); } catch { /* Storage may be disabled. */ }
 }
 
+function matches(journal: CameraJournal, track: CameraKeyframe[], count: number) {
+  const fields: Array<keyof CameraKeyframe> = ['tMs', 'scale', 'centerX', 'centerY', 'viewportW', 'viewportH', 'source'];
+  return journal.frames.slice(0, count).every((frame, i) =>
+    fields.every(field => frame[field] === track[journal.from + i][field]));
+}
+
 export function acknowledgeCameraTrack(boardId: string, recording: RecordingSession) {
   const journal = read(boardId, sessionKey(recording));
   if (!journal) return;
   const track = recording.cameraTrack || [];
   const count = Math.min(journal.frames.length, Math.max(0, track.length - journal.from));
   // A completed older write must not erase frames captured while it was in flight.
-  const fields: Array<keyof CameraKeyframe> = ['tMs', 'scale', 'centerX', 'centerY', 'viewportW', 'viewportH', 'source'];
-  if (!count || !journal.frames.slice(0, count).every((frame, i) =>
-    fields.every(field => frame[field] === track[journal.from + i][field]))) return;
+  if (!count || !matches(journal, track, count)) return;
   try {
     if (count === journal.frames.length) discardCameraJournal(boardId, sessionKey(recording));
     else window.sessionStorage.setItem(key(boardId, sessionKey(recording)), JSON.stringify({
@@ -56,5 +60,9 @@ export function recoverCameraTrack(boardId: string, recording: RecordingSession)
   const journal = read(boardId, sessionKey(recording));
   const track = recording.cameraTrack || [];
   if (!journal || journal.from > track.length || journal.from + journal.frames.length <= track.length) return recording;
-  return { ...recording, cameraTrack: [...track, ...journal.frames.slice(track.length - journal.from)] };
+  const overlap = track.length - journal.from;
+  if (!matches(journal, track, overlap)) return recording;
+  const tail = journal.frames.slice(overlap);
+  if (tail.some((frame, i) => frame.tMs < (i ? tail[i - 1].tMs : track.at(-1)?.tMs ?? 0))) return recording;
+  return { ...recording, cameraTrack: [...track, ...tail] };
 }

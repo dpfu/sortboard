@@ -1,14 +1,8 @@
 import type { BoardWidgetData, CardData, RecordingSession, SortConfig, SortWorkflowData, StackData } from './types';
 import { normalizeCardSizeScale } from './cardLayout';
-import { normalizeCardMetadata, type PersistedStackV1 } from './persist';
+import { fallbackCardNameForKind, normalizeCardMetadata, type PersistedStackV1 } from './persist';
 import { getDefaultActiveStageId, getSeedSourceWidget, WIDGET_ZONE_CONTENT } from './workflow';
 import { assignUnassignedCardsToWidgetZone } from './widgetSort';
-
-export function fallbackCardNameForKind(kind: CardData['kind'], index: number) {
-  if (kind === 'text') return `Card ${index + 1}`;
-  if (kind === 'video') return `Video ${index + 1}`;
-  return `Image ${index + 1}`;
-}
 
 export function toPersistedCards(cards: CardData[]) {
   return cards.map((c, index) => ({
@@ -50,11 +44,7 @@ export function sanitizeRecording(recording: RecordingSession): RecordingSession
     version: 5,
     workflowAtStart: toPersistedWorkflow(recording.workflowAtStart),
     cameraTrack: recording.cameraTrack?.map((frame) => ({ ...frame })),
-    cardsAtStart: toPersistedCards(recording.cardsAtStart).map((card) => ({
-      ...card,
-      src: undefined,
-      posterSrc: undefined,
-    })),
+    cardsAtStart: toPersistedCards(recording.cardsAtStart),
   };
 }
 

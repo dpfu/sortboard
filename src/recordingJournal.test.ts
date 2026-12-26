@@ -4,14 +4,15 @@ import { persistPutSession, type PersistedSessionV1 } from './persist';
 import { clearRecordingJournal, journalRecording, recoverRecording } from './recordingJournal';
 import type { RecordingSession } from './types';
 
-vi.mock('./persist', () => ({ persistPutSession: vi.fn() }));
+vi.mock('./persist', async original => ({ ...await original<typeof import('./persist')>(), persistPutSession: vi.fn() }));
 
 function draft(...ids: string[]): RecordingSession {
   return {
     version: 5, sessionId: 'session', createdAt: '2026-01-01T10:00:00Z',
     cardW: 200, cardH: 150, boardW: 1200, boardH: 800, sortConfig: { type: 'open' },
     cardLayoutModeAtStart: 'as-is', workflowAtStart: { templateId: 'open', stages: [], widgets: [] },
-    cardsAtStart: [], events: [],
+    cardsAtStart: [{ id: 'a', createdAt: 1, kind: 'text', x: 0, y: 0, z: 1, meta: { name: 'A', tags: [], notes: '' } }],
+    events: [],
     segments: ids.map((id, i) => ({
       id, type: 'drag', cardId: 'a', t0: i, t1: i + 1, path: [],
       from: { x: i, y: 0 }, drop: { x: i + 1, y: 0 }, final: { x: i + 1, y: 0 },
@@ -56,7 +57,7 @@ describe('pending recordings', () => {
       journalRecording('board', pending);
       expect(await recoverRecording('board', [row(saved)])).toBe(false);
     }
-    journalRecording('board', { ...pending, studyRound: { id: 'r' } } as RecordingSession);
+    journalRecording('board', { ...pending, studyRound: { id: 'r', title: 'R', prompt: 'Rank' } });
     expect(await recoverRecording('board', [])).toBe(false);
     expect(persistPutSession).not.toHaveBeenCalled();
     expect(sessionStorage.length).toBe(0);
@@ -66,6 +67,24 @@ describe('pending recordings', () => {
     journalRecording('board', draft('one', 'two'));
     await expect(recoverRecording('board', [row(draft('different'))])).rejects.toThrow(/differs/);
     expect(sessionStorage.length).toBe(1);
+    expect(persistPutSession).not.toHaveBeenCalled();
+  });
+
+  it('quarantines malformed snapshots without blocking the saved workspace on reload', async () => {
+    const key = 'sortboard.pending-study.v1:board';
+    for (const raw of ['{', 'null', '{}', JSON.stringify({ ...draft(), segments: [null] })]) {
+      sessionStorage.setItem(key, raw);
+      expect(await recoverRecording('board', [])).toBe(false);
+      expect(sessionStorage.getItem(key)).toBeNull();
+      expect(sessionStorage.getItem(key + ':invalid')).toBe(raw);
+    }
+    expect(persistPutSession).not.toHaveBeenCalled();
+  });
+
+  it('leaves newer stack changes intact even when actions are identical', async () => {
+    const saved = { ...draft(), stackTrack: [{ tMs: 42, cards: [], stacks: [] }] };
+    journalRecording('board', draft());
+    expect(await recoverRecording('board', [row(saved)])).toBe(false);
     expect(persistPutSession).not.toHaveBeenCalled();
   });
 

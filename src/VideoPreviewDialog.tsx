@@ -50,7 +50,7 @@ export function VideoPreviewDialog({ card, onClose, showMetadata = true }: Video
     };
   }, []);
 
-  if (card.kind === 'text') return null;
+  const kindLabel = card.kind === 'text' ? 'Text card' : card.kind === 'image' ? 'Image' : 'Local video';
   const isImage = card.kind === 'image';
 
   const durationLabel = formatDurationLabel(card.meta.durationSec);
@@ -62,7 +62,7 @@ export function VideoPreviewDialog({ card, onClose, showMetadata = true }: Video
   return (
     <div
       className="videoDialog"
-      data-testid={isImage ? "image-preview-dialog" : "video-preview-dialog"}
+      data-testid={`${card.kind}-preview-dialog`}
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
@@ -71,9 +71,9 @@ export function VideoPreviewDialog({ card, onClose, showMetadata = true }: Video
       <div className="videoDialog__panel" ref={panelRef}>
         <div className="videoDialog__header">
           <div>
-            <div className="videoDialog__title" id={titleId}>{card.meta.name || (isImage ? 'Image' : 'Video')}</div>
+            <div className="videoDialog__title" id={titleId}>{card.meta.name || kindLabel}</div>
             <div className="videoDialog__sub">
-              <span className="pill pill--muted">{isImage ? 'Image' : 'Local video'}</span>
+              <span className="pill pill--muted">{kindLabel}</span>
               {durationLabel ? <span className="pill pill--muted">{durationLabel}</span> : null}
               {aspectLabel ? <span className="pill pill--muted">{aspectLabel}</span> : null}
             </div>
@@ -84,7 +84,7 @@ export function VideoPreviewDialog({ card, onClose, showMetadata = true }: Video
         </div>
 
         <div className="videoDialog__body">
-          {isImage && card.src ? <img className="imageDialog__image" src={card.src} alt={card.meta.name || 'Image preview'} /> : card.src ? (
+          {card.kind === 'text' ? <div className="videoDialog__text">{card.meta.frontText || card.meta.name}</div> : isImage && card.src ? <img className="imageDialog__image" src={card.src} alt={card.meta.name || 'Image preview'} /> : card.src ? (
             <video
               className="videoDialog__player"
               data-testid="video-preview-player"

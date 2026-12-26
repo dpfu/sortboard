@@ -1,83 +1,13 @@
 /** @vitest-environment jsdom */
-import 'fake-indexeddb/auto';
-import { seedTestProject } from './testFixtures/project';
-import * as React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { setupAppTests, renderAppReady, seedMixedAspectRatios } from './testFixtures/app';
+import { describe, expect, it, vi } from 'vitest';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-vi.mock('framer-motion', () => {
-  return {
-    motion: {
-      div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) =>
-        React.createElement('div', { ...props, ref })
-      ),
-    },
-    useMotionValue: () => ({ set: () => undefined }),
-    useSpring: (value: unknown) => value,
-    useReducedMotion: () => false,
-    useDragControls: () => ({ start: () => undefined }),
-  };
-});
-
-async function renderAppReady() {
-  const { default: App } = await import('./App');
-  const view = render(<App />);
-  await waitFor(() => {
-    const button = screen.getByRole('button', { name: 'Start sorting' }) as HTMLButtonElement;
-    if (button.disabled) {
-      throw new Error('start sorting still disabled');
-    }
-  }, { timeout: 5000 });
-  return view;
-}
+vi.mock('framer-motion');
 
 describe('App sorting workflow', () => {
-  beforeAll(() => {
-    class MockResizeObserver {
-      callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-
-      observe() {
-        this.callback(
-          [{ contentRect: { width: 1200, height: 800 } } as ResizeObserverEntry],
-          this as unknown as ResizeObserver
-        );
-      }
-
-      unobserve() {}
-
-      disconnect() {}
-    }
-
-    (globalThis as any).ResizeObserver = MockResizeObserver;
-    if (!URL.createObjectURL) {
-      (URL as any).createObjectURL = vi.fn(() => `blob:test-${Math.random()}`);
-    }
-    if (!URL.revokeObjectURL) {
-      (URL as any).revokeObjectURL = vi.fn();
-    }
-  });
-
-  beforeEach(async () => {
-    const persist = await import('./persist');
-    await persist.persistDeleteAll();
-    await seedTestProject();
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      const blob = new Blob(['cat'], { type: 'image/png' });
-      return new Response(blob, { status: 200 });
-    });
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
+  setupAppTests();
 
   it('starts sorting with auto-record and hides project controls in sorting mode', async () => {
     const { container } = await renderAppReady();
@@ -90,30 +20,27 @@ describe('App sorting workflow', () => {
 
     await screen.findByRole('button', { name: 'Leave sorting' });
     expect(screen.getByTestId('recording-status').textContent).toBe('Recording · 0 actions');
-    expect(screen.queryByLabelText('Select project')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'New' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Export' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Import' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Project menu' })).toBeNull();
     expect(container.querySelector('.card--sort')).toBeTruthy();
     expect(container.querySelector('.card--setup')).toBeNull();
     expect(container.querySelector('.card.isSelected')).toBeNull();
     expect(container.querySelector('.card__chrome')).toBeNull();
   });
 
-  it('hides project controls in replay mode', async () => {
+  it('keeps project controls accessible through the collapsed menu in replay', async () => {
     const { container } = await renderAppReady();
     await userEvent.click(screen.getByRole('button', { name: 'Start sorting' }));
     await userEvent.click(await screen.findByRole('button', { name: 'Finish sorting' }));
 
     await screen.findByText('Result');
-    expect(screen.queryByLabelText('Select project')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'New' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Export' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Import' })).toBeNull();
+    const menu = screen.getByRole('button', { name: 'Project menu' });
+    expect(menu.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Export project' })).toBeTruthy();
+    await userEvent.click(menu);
+    expect(screen.getByLabelText('Select project')).toBeTruthy();
+    for (const name of ['New', 'Rename', 'Delete', 'Export', 'Import']) {
+      expect(screen.getByRole('button', { name })).toBeTruthy();
+    }
     expect(container.querySelector('.card--sort')).toBeTruthy();
     expect(container.querySelector('.card__chrome')).toBeNull();
   });
@@ -158,43 +85,7 @@ describe('App sorting workflow', () => {
 
   it('applies as-is layout mode in sorting and replay', async () => {
     const firstRender = await renderAppReady();
-    const persist = await import('./persist');
-    const projectId = await persist.persistGetActiveProjectId();
-    const board = await persist.persistGetBoard(projectId!);
-    expect(board).toBeTruthy();
-
-    const imageA = { id: 'img-a' };
-    const imageB = { id: 'img-b' };
-    await persist.persistPutAsset('asset-a', new Blob(['a'], { type: 'image/png' }), 'image/png');
-    await persist.persistPutAsset('asset-b', new Blob(['b'], { type: 'image/png' }), 'image/png');
-
-    await persist.persistPutBoard({
-      ...board!,
-      version: 2,
-      cardLayoutMode: 'as-is',
-      cards: [
-        {
-          id: imageA.id,
-          kind: 'image',
-          createdAt: 1,
-          assetId: 'asset-a',
-          x: 20,
-          y: 20,
-          z: 1,
-          meta: { name: 'Image A', notes: '', tags: [], aspectRatio: 1 },
-        },
-        {
-          id: imageB.id,
-          kind: 'image',
-          createdAt: 2,
-          assetId: 'asset-b',
-          x: 320,
-          y: 20,
-          z: 2,
-          meta: { name: 'Image B', notes: '', tags: [], aspectRatio: 2 },
-        },
-      ],
-    });
+    const [imageA, imageB] = await seedMixedAspectRatios();
 
     firstRender.unmount();
     const secondRender = await renderAppReady();
@@ -235,7 +126,7 @@ describe('App sorting workflow', () => {
           id: 'img-portrait-1',
           kind: 'image',
           createdAt: 1,
-          assetId: undefined,
+          assetId: 'test-image-1',
           x: 20,
           y: 20,
           z: 1,

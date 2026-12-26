@@ -1,19 +1,18 @@
 import fs from 'node:fs';
 import { test, expect } from '@playwright/test';
 import { cards, openFreshApp, uploadMedia } from './helpers/app';
-import { videoFixturePathForProject } from './helpers/fixtures';
+import { webmVideoFixturePath } from './helpers/fixtures';
 
 test('uploads a video and opens the preview dialog when the browser fixture is supported', async ({ page }, testInfo) => {
-  const videoFixturePath = videoFixturePathForProject(testInfo.project.name);
-  test.skip(!videoFixturePath, `Video upload is intentionally skipped in ${testInfo.project.name} until a CI-stable codec fixture is available.`);
+  test.skip(!['chromium', 'firefox'].includes(testInfo.project.name), `Video upload is intentionally skipped in ${testInfo.project.name} until a CI-stable codec fixture is available.`);
 
   await openFreshApp(page);
 
   const beforeCount = await cards(page).count();
   await uploadMedia(page, {
-    name: videoFixturePath!.endsWith('.mp4') ? 'tiny-video.mp4' : 'tiny-video.webm',
-    mimeType: videoFixturePath!.endsWith('.mp4') ? 'video/mp4' : 'video/webm',
-    buffer: fs.readFileSync(videoFixturePath!),
+    name: 'tiny-video.webm',
+    mimeType: 'video/webm',
+    buffer: fs.readFileSync(webmVideoFixturePath),
   });
   await expect(cards(page)).toHaveCount(beforeCount + 1);
 

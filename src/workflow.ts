@@ -23,14 +23,18 @@ const BOARD_PAD = 48;
 
 export const WIDGET_ZONE_CONTENT = 'content';
 
-function clampWidth(width: number, min: number, boardW: number) {
-  const available = Math.max(min, boardW - BOARD_PAD * 2);
-  return Math.max(min, Math.min(width, available));
+function clampDimension(size: number, min: number, boardSize: number) {
+  return Math.max(min, Math.min(size, boardSize - BOARD_PAD * 2));
 }
 
-function clampHeight(height: number, min: number, boardH: number) {
-  const available = Math.max(min, boardH - BOARD_PAD * 2);
-  return Math.max(min, Math.min(height, available));
+function sourceBounds(boardW: number, boardH: number) {
+  const h = clampDimension(DEFAULT_SOURCE_H, 220, boardH);
+  return {
+    x: BOARD_PAD,
+    y: Math.max(BOARD_PAD, boardH - h - BOARD_PAD),
+    w: clampDimension(DEFAULT_SOURCE_W, 260, boardW),
+    h,
+  };
 }
 
 function stageName(kind: SortStageData['kind']) {
@@ -39,7 +43,7 @@ function stageName(kind: SortStageData['kind']) {
   return 'Q-Sort';
 }
 
-export function getFirstStageId(workflow: SortWorkflowData | null | undefined) {
+export function getDefaultActiveStageId(workflow: SortWorkflowData | null | undefined) {
   const firstStage = workflow?.stages.slice().sort((a, b) => a.order - b.order)[0];
   return firstStage?.id || null;
 }
@@ -66,8 +70,8 @@ function createStage(kind: SortStageData['kind'], order: number): SortStageData 
 }
 
 function centeredRect(boardW: number, boardH: number, width: number, height: number) {
-  const w = clampWidth(width, Math.min(width, 220), boardW);
-  const h = clampHeight(height, Math.min(height, 180), boardH);
+  const w = clampDimension(width, Math.min(width, 220), boardW);
+  const h = clampDimension(height, Math.min(height, 180), boardH);
   return {
     x: Math.max(BOARD_PAD, Math.round((boardW - w) / 2)),
     y: Math.max(BOARD_PAD, Math.round((boardH - h) / 2)),
@@ -76,36 +80,8 @@ function centeredRect(boardW: number, boardH: number, width: number, height: num
   };
 }
 
-function nextWidgetBase(
-  kind: 'source',
-  stageId: string,
-  title: string,
-  rect: { x: number; y: number; w: number; h: number },
-  z?: number
-): Omit<SourceWidgetData, 'layout'>;
-function nextWidgetBase(
-  kind: 'category',
-  stageId: string,
-  title: string,
-  rect: { x: number; y: number; w: number; h: number },
-  z?: number
-): Omit<CategoryWidgetData, 'description' | 'capacityMode' | 'capacity' | 'allowedTags' | 'layout'>;
-function nextWidgetBase(
-  kind: 'pre-sort',
-  stageId: string,
-  title: string,
-  rect: { x: number; y: number; w: number; h: number },
-  z?: number
-): Omit<PreSortWidgetData, 'zones'>;
-function nextWidgetBase(
-  kind: 'qsort',
-  stageId: string,
-  title: string,
-  rect: { x: number; y: number; w: number; h: number },
-  z?: number
-): Omit<QSortWidgetData, 'lanes' | 'buckets'>;
-function nextWidgetBase(
-  kind: BoardWidgetData['kind'],
+function nextWidgetBase<K extends BoardWidgetData['kind']>(
+  kind: K,
   stageId: string,
   title: string,
   rect: { x: number; y: number; w: number; h: number },
@@ -154,19 +130,12 @@ export function buildNormalDistributionBuckets(cardCount: number, bucketCount = 
 
 export function createClosedWorkflow(boardW: number, boardH: number): SortWorkflowData {
   const stage = createStage('closed-sort', 0);
-  const sourceH = clampHeight(DEFAULT_SOURCE_H, 220, boardH);
-  const sourceW = clampWidth(DEFAULT_SOURCE_W, 260, boardW);
-  const sourceRect = {
-    x: BOARD_PAD,
-    y: Math.max(BOARD_PAD, boardH - sourceH - BOARD_PAD),
-    w: sourceW,
-    h: sourceH,
-  };
+  const sourceRect = sourceBounds(boardW, boardH);
   const categoryRect = {
     x: Math.min(boardW - DEFAULT_CATEGORY_W - BOARD_PAD, sourceRect.x + sourceRect.w + 96),
     y: BOARD_PAD + 32,
-    w: clampWidth(DEFAULT_CATEGORY_W, 240, boardW),
-    h: clampHeight(DEFAULT_CATEGORY_H, 180, boardH),
+    w: clampDimension(DEFAULT_CATEGORY_W, 240, boardW),
+    h: clampDimension(DEFAULT_CATEGORY_H, 180, boardH),
   };
   const source: SourceWidgetData = {
     ...nextWidgetBase('source', stage.id, 'Source', sourceRect, 10),
@@ -190,17 +159,12 @@ export function createClosedWorkflow(boardW: number, boardH: number): SortWorkfl
 export function createQSortWorkflow(boardW: number, boardH: number, cardCount = 0): SortWorkflowData {
   const presort = createStage('presort', 0);
   const qsort = createStage('qsort', 1);
-  const sourceRect = {
-    x: BOARD_PAD,
-    y: Math.max(BOARD_PAD, boardH - clampHeight(DEFAULT_SOURCE_H, 220, boardH) - BOARD_PAD),
-    w: clampWidth(DEFAULT_SOURCE_W, 260, boardW),
-    h: clampHeight(DEFAULT_SOURCE_H, 220, boardH),
-  };
+  const sourceRect = sourceBounds(boardW, boardH);
   const presortRect = {
     x: Math.min(boardW - DEFAULT_PRESORT_W - BOARD_PAD, sourceRect.x + sourceRect.w + 96),
     y: BOARD_PAD + 24,
-    w: clampWidth(DEFAULT_PRESORT_W, 360, boardW),
-    h: clampHeight(DEFAULT_PRESORT_H, 240, boardH),
+    w: clampDimension(DEFAULT_PRESORT_W, 360, boardW),
+    h: clampDimension(DEFAULT_PRESORT_H, 240, boardH),
   };
   const qsortRect = centeredRect(boardW, boardH, DEFAULT_QSORT_W, DEFAULT_QSORT_H);
   const laneA = { id: 'lane-a', label: '+' };
@@ -239,10 +203,6 @@ export function createWorkflowForTemplate(
     stages: [],
     widgets: [],
   } satisfies SortWorkflowData;
-}
-
-export function getDefaultActiveStageId(workflow: SortWorkflowData | null | undefined) {
-  return getFirstStageId(workflow);
 }
 
 export function getTemplateLabel(templateId: SortTemplateId) {
@@ -289,7 +249,7 @@ export function isWorkflowConfiguredForSorting(workflow: SortWorkflowData | null
   if (templateId === 'open') return true;
   if (!workflow) return false;
   if (templateId === 'closed') {
-    const stageId = getFirstStageId(workflow);
+    const stageId = getDefaultActiveStageId(workflow);
     return !!getSourceWidget(workflow, stageId) && getClosedCategoryWidgets(workflow, stageId).length > 0;
   }
   const stages = workflow.stages;
@@ -317,7 +277,9 @@ export function addClosedCategoryWidget(
   const stageWidgets = getWidgetsForStage(workflow, stageId);
   const categories = stageWidgets.filter((widget): widget is CategoryWidgetData => widget.kind === 'category');
   const source = stageWidgets.find((widget): widget is SourceWidgetData => widget.kind === 'source') || null;
-  const nextIndex = categories.length + 1;
+  const titles = new Set(categories.map(category => category.title.trim()));
+  let nextIndex = 1;
+  while (titles.has(`Category ${nextIndex}`)) nextIndex++;
   const nextWidget: CategoryWidgetData = {
     ...nextWidgetBase(
       'category',
@@ -329,10 +291,10 @@ export function addClosedCategoryWidget(
           Math.max(BOARD_PAD, boardW - DEFAULT_CATEGORY_W - BOARD_PAD)
         ),
         y: Math.min(BOARD_PAD + 32 + categories.length * 28, Math.max(BOARD_PAD, boardH - DEFAULT_CATEGORY_H - BOARD_PAD)),
-        w: clampWidth(DEFAULT_CATEGORY_W, 240, boardW),
-        h: clampHeight(DEFAULT_CATEGORY_H, 180, boardH),
+        w: clampDimension(DEFAULT_CATEGORY_W, 240, boardW),
+        h: clampDimension(DEFAULT_CATEGORY_H, 180, boardH),
       },
-      10 + stageWidgets.length
+      (stageWidgets.at(-1)?.z ?? 9) + 1
     ),
     description: '',
     capacityMode: 'unlimited',
@@ -350,18 +312,5 @@ export function removeWidgetFromWorkflow(workflow: SortWorkflowData, widgetId: s
   return {
     ...workflow,
     widgets: workflow.widgets.filter((widget) => widget.id !== widgetId),
-  };
-}
-
-export function patchWorkflowWidget(
-  workflow: SortWorkflowData,
-  widgetId: string,
-  patch: Partial<BoardWidgetData>
-) {
-  return {
-    ...workflow,
-    widgets: workflow.widgets.map((widget) =>
-      widget.id === widgetId ? { ...widget, ...patch } as BoardWidgetData : widget
-    ),
   };
 }

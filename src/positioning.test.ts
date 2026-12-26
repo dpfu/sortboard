@@ -23,11 +23,8 @@ describe('positioning', () => {
       cardH: CARD_H,
     });
 
-    const maxX = 800 - CARD_W;
     const maxY = 600 - CARD_H;
     expect(p.x).toBe(0);
     expect(p.y).toBe(maxY);
-    expect(p.x).toBeLessThanOrEqual(maxX);
-    expect(p.y).toBeLessThanOrEqual(maxY);
   });
 });

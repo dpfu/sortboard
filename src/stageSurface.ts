@@ -1,5 +1,4 @@
 import type {
-  BoardWidgetData,
   CardData,
   CategoryWidgetData,
   Mode,
@@ -24,18 +23,13 @@ import {
   layoutCardsInQSortBucketSlots,
   type CardBounds,
   type WidgetDropState,
+  type WidgetDropTarget,
+  maxCardSize,
 } from './widgetSort';
 
-type Rect = { x: number; y: number; w: number; h: number };
+type Rect = CardBounds;
 
-export type SurfaceDropTarget = {
-  widgetId: string;
-  widgetKind: BoardWidgetData['kind'];
-  zoneId: string;
-  zoneKind: 'content' | 'presort-zone' | 'lane' | 'bucket';
-  slotIndex?: number;
-  occupiedSlotIndex?: number;
-};
+export type SurfaceDropTarget = WidgetDropTarget & { occupiedSlotIndex?: number };
 
 type BaseSurfaceView = {
   surfaceId: string;
@@ -44,9 +38,6 @@ type BaseSurfaceView = {
   w: number;
   h: number;
   isSelected?: boolean;
-  selectWidgetId?: string | null;
-  dragEnabled?: boolean;
-  resizeEnabled?: boolean;
 };
 
 export type WorkAreaSurfaceView = BaseSurfaceView & {
@@ -80,7 +71,6 @@ export type QSortLaneSurfaceView = {
   h: number;
   count: number;
   grid?: { columns: number; cellW: number; cellH: number; cardIds: string[]; topInset?: number };
-  placeholderLabel?: string;
   state?: WidgetDropState;
 };
 
@@ -119,7 +109,6 @@ export type QSortCanvasSurfaceView = BaseSurfaceView & {
   promptRect?: Rect;
   leftColumnRect: Rect;
   distributionRect: Rect;
-  baselineY: number;
   lanes: QSortLaneSurfaceView[];
   buckets: QSortBucketSurfaceView[];
 };
@@ -130,7 +119,6 @@ export type StageSurfaceScene = {
   stageKind: SortStageKind;
   canvasW: number;
   canvasH: number;
-  viewportX: number;
   surfaces: BoardSurfaceView[];
   cardFrame?: { w: number; h: number; columns: number };
 };
@@ -215,7 +203,6 @@ function buildLegacyClosedOrPreSortScene(
       stageKind: 'closed-sort',
       canvasW: viewport.width,
       canvasH: viewport.height,
-      viewportX: 0,
       surfaces: [],
     };
   }
@@ -289,7 +276,6 @@ function buildLegacyClosedOrPreSortScene(
         placeholderLabel: 'Drop here',
         state: activeDropState(activeDrop, category.id, WIDGET_ZONE_CONTENT),
         isSelected: selectedWidgetId === category.id,
-        selectWidgetId: category.id,
       });
     });
   } else {
@@ -316,7 +302,6 @@ function buildLegacyClosedOrPreSortScene(
           placeholderLabel: 'Drop here',
           state: activeDropState(activeDrop, preSortWidget.id, zone.id),
           isSelected: selectedWidgetId === preSortWidget.id,
-          selectWidgetId: preSortWidget.id,
         });
       });
     }
@@ -326,7 +311,6 @@ function buildLegacyClosedOrPreSortScene(
     stageKind,
     canvasW: viewport.width,
     canvasH: Math.max(viewport.height, topPad + contentH + OUTER_PAD_Y),
-    viewportX: 0,
     surfaces,
   };
 }
@@ -397,7 +381,6 @@ function buildQSortScene(
       stageKind,
       canvasW: viewport.width,
       canvasH: viewport.height,
-      viewportX: 0,
       surfaces: [],
     };
   }
@@ -413,7 +396,6 @@ function buildQSortScene(
     viewport.height,
     topPad + setupHeaderH + trayH + QSORT_SECTION_GAP + distributionH + OUTER_PAD_Y
   );
-  const viewportX = 0;
   const leftColumnRect: Rect = {
     x: OUTER_PAD_X,
     y: topPad + setupHeaderH,
@@ -490,7 +472,6 @@ function buildQSortScene(
     stageKind,
     canvasW,
     canvasH,
-    viewportX,
     surfaces: [
       {
         kind: 'qsort-stage',
@@ -505,13 +486,9 @@ function buildQSortScene(
         count: lanes.reduce((sum, lane) => sum + lane.count, 0) + buckets.reduce((sum, bucket) => sum + bucket.count, 0),
         leftColumnRect,
         distributionRect,
-        baselineY,
         lanes,
         buckets,
         isSelected: selectedWidgetId === qsortWidget.id,
-        selectWidgetId: qsortWidget.id,
-        dragEnabled: mode === 'setup',
-        resizeEnabled: mode === 'setup',
       },
     ],
   };
@@ -585,7 +562,7 @@ function buildQSortGridScene(
     canvasH: Math.max(viewport.height, distributionY + distributionRect.h + (cleanStudy ? 96 : pad)),
     surfaces: [{ ...surface, layoutVersion, promptRect, x: pad, y: top, w: width,
       h: distributionY + distributionRect.h - top, leftColumnRect, distributionRect,
-      baselineY: bucketY + bucketHeaderH, lanes, buckets }],
+      lanes, buckets }],
   };
 }
 
@@ -611,16 +588,6 @@ export function buildStageSurfaceScene(
   return (layoutVersion === 1 ? buildLegacyClosedOrPreSortScene : buildClosedOrPreSortScene)(workflow, stageId, cards, selectedWidgetId, mode, viewport, activeDrop);
 }
 
-function maxCardSize(cards: CardData[], getBounds: (card: CardData) => CardBounds) {
-  let maxW = 1;
-  let maxH = 1;
-  for (const card of cards) {
-    const bounds = getBounds(card);
-    maxW = Math.max(maxW, bounds.w);
-    maxH = Math.max(maxH, bounds.h);
-  }
-  return { maxW, maxH };
-}
 
 function fitCardDimensions(bounds: CardBounds, maxW: number, maxH: number) {
   const scale = Math.min(1, maxW / Math.max(1, bounds.w), maxH / Math.max(1, bounds.h));
@@ -774,21 +741,22 @@ export function reflowCardsForStage(
   const scene = buildStageSurfaceScene(workflow, stageId, cards, null, mode, viewportInput, null, layoutVersion);
   const nextById = new Map(cards.map((card) => [card.id, card]));
   let changed = false;
-  const setPosition = (card: CardData, pos: { x: number; y: number } | undefined) => {
-    if (!pos || (card.x === pos.x && card.y === pos.y)) return;
-    nextById.set(card.id, { ...card, x: pos.x, y: pos.y });
-    changed = true;
-  };
   const stageKind = scene.stageKind;
+  const applyLayout = (zoneCards: CardData[], layout: Map<string, { x: number; y: number }>) => {
+    for (const card of zoneCards) {
+      const pos = layout.get(card.id);
+      if (!pos || (card.x === pos.x && card.y === pos.y)) continue;
+      nextById.set(card.id, { ...card, x: pos.x, y: pos.y });
+      changed = true;
+    }
+  };
   if (stageKind === 'closed-sort' || stageKind === 'presort') {
     const displayBounds = (card: CardData) => ({ x: card.x, y: card.y, ...getSurfaceCardDimensions(card, scene, getBounds) });
     const workArea = scene.surfaces.find((surface): surface is WorkAreaSurfaceView => surface.kind === 'work-area');
     if (workArea) {
       const zoneCards = getCardsInWidgetZone(cards, stageId, workArea.widgetId, WIDGET_ZONE_CONTENT);
       const layout = layoutCardsInWorkArea(zoneCards, workArea, displayBounds, scene.cardFrame);
-      for (const card of zoneCards) {
-        setPosition(card, layout.get(card.id));
-      }
+      applyLayout(zoneCards, layout);
     }
     for (const surface of scene.surfaces) {
       if (surface.kind !== 'sink') continue;
@@ -797,9 +765,7 @@ export function reflowCardsForStage(
         stageKind === 'closed-sort' && stageWidget?.kind === 'category' ? stageWidget.layout : 'fan';
       const zoneCards = getCardsInWidgetZone(cards, stageId, surface.widgetId, surface.zoneId);
       const layout = layoutCardsInSink(zoneCards, surface, displayBounds, layoutMode);
-      for (const card of zoneCards) {
-        setPosition(card, layout.get(card.id));
-      }
+      applyLayout(zoneCards, layout);
     }
     return changed ? cards.map((card) => nextById.get(card.id) || card) : cards;
   }
@@ -826,17 +792,13 @@ export function reflowCardsForStage(
         insetRect(lane, { top: QSORT_LANE_HEADER_PAD, right: 14, bottom: 14, left: 14 }),
         getCompactBounds
       );
-      for (const card of zoneCards) {
-        setPosition(card, layout.get(card.id));
-      }
+      applyLayout(zoneCards, layout);
     }
     for (const bucket of qsortSurface.buckets) {
       const zoneCards = getCardsInWidgetZone(cards, stageId, qsortWidget.id, bucket.zoneId);
       const layout = layoutCardsInQSortBucketSlots(zoneCards, bucket, getCompactBounds,
         getQSortBucketCardSlots(cards, stageId, qsortWidget.id, bucket.zoneId, bucket.capacity));
-      for (const card of zoneCards) {
-        setPosition(card, layout.get(card.id));
-      }
+      applyLayout(zoneCards, layout);
     }
   }
   return changed ? cards.map((card) => nextById.get(card.id) || card) : cards;

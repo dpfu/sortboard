@@ -1,32 +1,9 @@
-import { openReplayView } from './helpers/app';
 import { expect, test } from '@playwright/test';
-import { dragMouseFromTo, openFreshApp } from './helpers/app';
+import { dragMouseFromTo, openFreshApp, openReplayView, storedRecording } from './helpers/app';
 
 async function latestRecording(page: Parameters<typeof openFreshApp>[0]) {
-  return page.evaluate(async () => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('sortboard-mvp');
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result);
-    });
-    return new Promise<{ actions: number; cameraFrames: number }>((resolve, reject) => {
-      const tx = db.transaction('sessions', 'readonly');
-      const request = tx.objectStore('sessions').getAll();
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const sessions = request.result as Array<{
-          updatedAt: number;
-          recording?: { segments?: unknown[]; cameraTrack?: unknown[] };
-        }>;
-        const latest = sessions.sort((a, b) => b.updatedAt - a.updatedAt)[0];
-        resolve({
-          actions: latest?.recording?.segments?.length ?? 0,
-          cameraFrames: latest?.recording?.cameraTrack?.length ?? 0,
-        });
-      };
-      tx.oncomplete = () => db.close();
-    });
-  });
+  const recording = await storedRecording(page);
+  return { actions: recording?.segments.length ?? 0, cameraFrames: recording?.cameraTrack?.length ?? 0 };
 }
 
 test('records Open-sort zoom as camera data and preserves the replay viewport after resize', async ({ page }) => {
@@ -87,7 +64,6 @@ test('records Open-sort zoom as camera data and preserves the replay viewport af
   await page.getByRole('button', { name: 'Finish sorting' }).click();
   await openReplayView(page);
   await expect(page.getByRole('button', { name: 'Follow recording' })).toBeVisible();
-  await openReplayView(page);
   await expect(page.getByRole('button', { name: 'Free view' })).toBeVisible();
   await expect(
     page.getByText(`Recorded viewport ${recordedViewport.width} × ${recordedViewport.height}`, { exact: false })

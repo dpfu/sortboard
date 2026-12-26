@@ -41,6 +41,7 @@ export function useBoardPan({
   const [panning, setPanning] = React.useState(false);
 
   const finish = React.useCallback((cancelled = false) => {
+    if (cancelled) suppressClick.current = false;
     const current = gesture.current;
     gesture.current = null;
     setPanning(false);
@@ -100,13 +101,27 @@ export function useBoardPan({
     };
   }, [enabled, finish]);
 
+  function panTo(event: React.PointerEvent<HTMLDivElement>) {
+    const current = gesture.current;
+    if (!current || current.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const dx = (event.clientX - current.x) / current.scale;
+    const dy = (event.clientY - current.y) / current.scale;
+    current.moved ||= Math.hypot(dx, dy) >= 3;
+    if (!current.moved) return;
+    event.currentTarget.scrollLeft = current.left - dx;
+    event.currentTarget.scrollTop = current.top - dy;
+  }
+
   return {
     handMode: enabled && handMode,
     panning: enabled && panning,
     handlers: {
       onPointerDownCapture(event: React.PointerEvent<HTMLDivElement>) {
-        if (!enabled || gesture.current || event.pointerType === 'touch') return;
+        if (!enabled || gesture.current) return;
         suppressClick.current = false;
+        if (event.pointerType === 'touch') return;
         const target = event.target as Element;
         const blank = target.hasAttribute('data-board-background');
         const shouldPan = event.button === 1 || (event.button === 0 && (space.current || (blank && !(setup && event.shiftKey))));
@@ -124,26 +139,15 @@ export function useBoardPan({
           scale: board.offsetWidth ? board.getBoundingClientRect().width / board.offsetWidth : 1,
           clearOnClick: setup && blank && !space.current && event.button === 0,
         };
-        suppressClick.current = true;
+        suppressClick.current = event.button === 0;
         setPanning(true);
         board.setPointerCapture?.(event.pointerId);
       },
-      onPointerMoveCapture(event: React.PointerEvent<HTMLDivElement>) {
-        const current = gesture.current;
-        if (!current || current.pointerId !== event.pointerId) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const dx = (event.clientX - current.x) / current.scale;
-        const dy = (event.clientY - current.y) / current.scale;
-        current.moved ||= Math.hypot(dx, dy) >= 3;
-        if (!current.moved) return;
-        event.currentTarget.scrollLeft = current.left - dx;
-        event.currentTarget.scrollTop = current.top - dy;
-      },
+      onPointerMoveCapture: panTo,
       onPointerUpCapture(event: React.PointerEvent<HTMLDivElement>) {
         if (gesture.current?.pointerId !== event.pointerId) return;
-        event.preventDefault();
-        event.stopPropagation();
+        // Some WebKit releases coalesce the last movement into pointerup.
+        panTo(event);
         finish();
       },
       onPointerCancelCapture(event: React.PointerEvent<HTMLDivElement>) {
@@ -153,7 +157,7 @@ export function useBoardPan({
         if (gesture.current?.pointerId === event.pointerId) finish(true);
       },
       onClickCapture(event: React.MouseEvent<HTMLDivElement>) {
-        if (!suppressClick.current) return;
+        if (!suppressClick.current || event.detail === 0) return;
         suppressClick.current = false;
         event.preventDefault();
         event.stopPropagation();

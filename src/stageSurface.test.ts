@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { CardData, QSortBucketData, QSortWidgetData } from './types';
+import type { CardData } from './types';
+import { makeCard } from './testFixtures/card';
 import {
   WIDGET_ZONE_CONTENT,
   addClosedCategoryWidget,
@@ -15,24 +16,6 @@ import {
   reflowCardsForStage,
   getSurfaceCardDimensions,
 } from './stageSurface';
-
-function makeCard(id: string): CardData {
-  return {
-    id,
-    kind: 'text',
-    createdAt: 1,
-    x: 0,
-    y: 0,
-    z: 1,
-    meta: {
-      name: id,
-      notes: '',
-      tags: [],
-      frontText: id,
-      color: 'slate',
-    },
-  };
-}
 
 function getCardBounds(card: CardData) {
   return {
@@ -66,6 +49,20 @@ function assignToZone(cards: CardData[], stageId: string, widgetId: string, zone
   }));
 }
 
+function demoCards(stageId: string, widgetId: string) {
+  return assignToZone(Array.from({ length: 24 }, (_, i) => makeCard(`card-${i + 1}`)), stageId, widgetId, WIDGET_ZONE_CONTENT);
+}
+
+function stableClosedSource() {
+  const workflow = createWorkflowForTemplate('closed', 1200, 800, 3);
+  const stageId = getDefaultActiveStageId(workflow)!;
+  const source = getSourceWidget(workflow, stageId)!;
+  const cards = assignToZone(['card-a', 'card-b', 'card-c'].map(makeCard), stageId, source.id, WIDGET_ZONE_CONTENT);
+  const stableCards = reflowCardsForStage(cards, workflow, stageId, getCardBounds, { width: 1200, height: 800 }, 'sort');
+  expect(stableCards).toHaveLength(3);
+  return { workflow, stageId, stableCards };
+}
+
 describe('stageSurface layout', () => {
   it('preserves empty Q-Sort places and targets the exact free slot', () => {
     const workflow = createWorkflowForTemplate('qsort', 1200, 800, 12);
@@ -82,7 +79,6 @@ describe('stageSurface layout', () => {
     expect(after).toEqual(removed);
     const scene = buildStageSurfaceScene(workflow, stageId, after, null, 'sort', {width:1200,height:800}, null, 4);
     const surface = scene.surfaces.find(surface => surface.kind === 'qsort-stage')!;
-    if (surface.kind !== 'qsort-stage') throw new Error('Missing Q-Sort');
     const column = surface.buckets.find(entry => entry.zoneId === bucket.id)!;
     expect(column.slots.map(slot => slot.occupied)).toEqual([true, false, true, false]);
     const empty = column.slots[1];
@@ -120,28 +116,14 @@ describe('stageSurface layout', () => {
     expect(workArea).toBeTruthy();
 
     const reflowed = reflowCardsForStage(cards, workflow, stageId, getCardBounds, { width: 1400, height: 900 }, 'setup');
+    expect(reflowed.map(card => card.id)).toEqual(cards.map(card => card.id));
     expect(reflowed.every((card) => card.y >= (workArea?.y || 0) + 60)).toBe(true);
   });
 
   it('returns the same cards and references when an identical reflow is already stable', () => {
-    const workflow = createWorkflowForTemplate('closed', 1200, 800, 3);
-    const stageId = getDefaultActiveStageId(workflow)!;
-    const source = getSourceWidget(workflow, stageId)!;
-    const cards = assignToZone(
-      [makeCard('card-a'), makeCard('card-b'), makeCard('card-c')],
-      stageId,
-      source.id,
-      WIDGET_ZONE_CONTENT
-    );
-
-    const firstReflow = reflowCardsForStage(
-      cards,
-      workflow,
-      stageId,
-      getCardBounds,
-      { width: 1200, height: 800 },
-      'sort'
-    );
+    const { stableCards: firstReflow, workflow, stageId } = stableClosedSource();
+    const references = [...firstReflow];
+    const positions = firstReflow.map(({ x, y }) => [x, y]);
     const secondReflow = reflowCardsForStage(
       firstReflow,
       workflow,
@@ -152,27 +134,12 @@ describe('stageSurface layout', () => {
     );
 
     expect(secondReflow).toBe(firstReflow);
-    secondReflow.forEach((card, index) => expect(card).toBe(firstReflow[index]));
+    expect(secondReflow.map(({ x, y }) => [x, y])).toEqual(positions);
+    secondReflow.forEach((card, index) => expect(card).toBe(references[index]));
   });
 
   it('preserves unaffected card references when reflow corrects a real position change', () => {
-    const workflow = createWorkflowForTemplate('closed', 1200, 800, 3);
-    const stageId = getDefaultActiveStageId(workflow)!;
-    const source = getSourceWidget(workflow, stageId)!;
-    const cards = assignToZone(
-      [makeCard('card-a'), makeCard('card-b'), makeCard('card-c')],
-      stageId,
-      source.id,
-      WIDGET_ZONE_CONTENT
-    );
-    const stableCards = reflowCardsForStage(
-      cards,
-      workflow,
-      stageId,
-      getCardBounds,
-      { width: 1200, height: 800 },
-      'sort'
-    );
+    const { stableCards, workflow, stageId } = stableClosedSource();
     const displacedCards = stableCards.map((card, index) =>
       index === 0 ? { ...card, x: card.x + 40, y: card.y + 20 } : card
     );
@@ -202,12 +169,7 @@ describe('stageSurface layout', () => {
     const workflow = createWorkflowForTemplate('closed', width, height, 24);
     const stageId = getDefaultActiveStageId(workflow)!;
     const source = getSourceWidget(workflow, stageId)!;
-    const cards = assignToZone(
-      Array.from({ length: 24 }, (_, index) => makeCard(`card-${index + 1}`)),
-      stageId,
-      source.id,
-      WIDGET_ZONE_CONTENT
-    );
+    const cards = demoCards(stageId, source.id);
 
     const scene = buildStageSurfaceScene(workflow, stageId, cards, null, 'setup', { width, height });
     const workArea = scene.surfaces.find((surface) => surface.kind === 'work-area');
@@ -215,6 +177,7 @@ describe('stageSurface layout', () => {
     if (!workArea || workArea.kind !== 'work-area') return;
 
     const reflowed = reflowCardsForStage(cards, workflow, stageId, getDemoCardBounds, { width, height }, 'setup');
+    expect(reflowed).toHaveLength(24);
     for (const card of reflowed) {
       expect(card.x).toBeGreaterThanOrEqual(workArea.x + 18);
       expect(card.x + getSurfaceCardDimensions(card, scene, getDemoCardBounds).w).toBeLessThanOrEqual(workArea.x + workArea.w - 18);
@@ -223,6 +186,7 @@ describe('stageSurface layout', () => {
     }
 
     const cardsByColumn = new Map<number, CardData[]>();
+    expect(reflowed).toHaveLength(24);
     for (const card of reflowed) {
       cardsByColumn.set(card.x, [...(cardsByColumn.get(card.x) || []), card]);
     }
@@ -238,12 +202,7 @@ describe('stageSurface layout', () => {
     const workflow = createWorkflowForTemplate('qsort', 1280, 720, 24);
     const stageId = workflow.stages.find((stage) => stage.kind === 'presort')!.id;
     const source = getSourceWidget(workflow, stageId)!;
-    const cards = assignToZone(
-      Array.from({ length: 24 }, (_, index) => makeCard(`card-${index + 1}`)),
-      stageId,
-      source.id,
-      WIDGET_ZONE_CONTENT
-    );
+    const cards = demoCards(stageId, source.id);
     const scene = buildStageSurfaceScene(workflow, stageId, cards, null, 'sort', { width: 1280, height: 720 });
     const workArea = scene.surfaces.find((surface) => surface.kind === 'work-area');
     expect(workArea?.kind).toBe('work-area');
@@ -251,6 +210,7 @@ describe('stageSurface layout', () => {
 
     const reflowed = reflowCardsForStage(cards, workflow, stageId, getDemoCardBounds, { width: 1280, height: 720 }, 'sort');
     expect(reflowed).toHaveLength(24);
+    expect(reflowed.map(card => card.id)).toEqual(cards.map(card => card.id));
     expect(reflowed.every((card) => card.y + getSurfaceCardDimensions(card, scene, getDemoCardBounds).h <= workArea.y + workArea.h - 18)).toBe(true);
     expect(scene.surfaces.filter((surface) => surface.kind === 'sink')).toHaveLength(2);
   });
@@ -263,17 +223,13 @@ describe('stageSurface layout', () => {
       workflow = addClosedCategoryWidget(workflow, stageId, width, height);
     }
     const source = getSourceWidget(workflow, stageId)!;
-    const cards = assignToZone(
-      Array.from({ length: 24 }, (_, index) => makeCard(`card-${index + 1}`)),
-      stageId,
-      source.id,
-      WIDGET_ZONE_CONTENT
-    );
+    const cards = demoCards(stageId, source.id);
     const scene = buildStageSurfaceScene(workflow, stageId, cards, null, 'sort', { width, height });
     const sinks = scene.surfaces.filter((surface) => surface.kind === 'sink');
     const reflowed = reflowCardsForStage(cards, workflow, stageId, getDemoCardBounds, { width, height }, 'sort');
 
     expect(sinks).toHaveLength(5);
+    expect(reflowed.map(card => card.id)).toEqual(cards.map(card => card.id));
     expect(reflowed.every((card) => card.y >= 0 && card.y + getSurfaceCardDimensions(card, scene, getDemoCardBounds).h <= scene.canvasH)).toBe(true);
     for (const sink of sinks) {
       expect(sink.y + sink.h).toBeLessThanOrEqual(scene.canvasH);
@@ -291,12 +247,7 @@ describe('stageSurface layout', () => {
     const workflow = createWorkflowForTemplate('closed', 1280, 720, 24);
     const stageId = getDefaultActiveStageId(workflow)!;
     const category = workflow.widgets.find((widget) => widget.kind === 'category')!;
-    const cards = assignToZone(
-      Array.from({ length: 24 }, (_, index) => makeCard(`card-${index + 1}`)),
-      stageId,
-      category.id,
-      WIDGET_ZONE_CONTENT
-    );
+    const cards = demoCards(stageId, category.id);
     const scene = buildStageSurfaceScene(workflow, stageId, cards, null, 'sort', { width: 1280, height: 720 });
     const sink = scene.surfaces.find((surface) => surface.kind === 'sink');
     expect(sink?.kind).toBe('sink');
@@ -316,7 +267,6 @@ describe('stageSurface layout', () => {
 
   it('fits q-sort into the viewport and keeps tray cards below the tray header', () => {
     const workflow = createWorkflowForTemplate('qsort', 1600, 900, 12);
-    const presortStageId = workflow.stages.find((stage) => stage.kind === 'presort')!.id;
     const qsortStageId = workflow.stages.find((stage) => stage.kind === 'qsort')!.id;
     const qsortWidget = getQSortWidget(workflow, qsortStageId)!;
     const cards = [makeCard('a'), makeCard('b'), makeCard('c')].map((card, index) => ({
@@ -333,20 +283,19 @@ describe('stageSurface layout', () => {
     const scene = buildStageSurfaceScene(workflow, qsortStageId, cards, null, 'sort', { width: 1600, height: 900 });
     const qsortSurface = scene.surfaces.find((surface) => surface.kind === 'qsort-stage');
     expect(scene.canvasW).toBe(1600);
-    expect(scene.viewportX).toBe(0);
+    expect(qsortSurface?.leftColumnRect.x).toBe(24);
     expect(qsortSurface).toBeTruthy();
     expect(qsortSurface?.distributionRect.w || 0).toBeGreaterThan(1500);
 
     const reflowed = reflowCardsForStage(cards, workflow, qsortStageId, getCardBounds, { width: 1600, height: 900 }, 'sort');
     const laneTop = qsortSurface?.lanes[0]?.y || 0;
+    expect(reflowed.map(card => card.id)).toEqual(cards.map(card => card.id));
     expect(reflowed.every((card) => card.y >= laneTop + 40)).toBe(true);
-    expect(presortStageId).toBeTruthy();
   });
 
   it.each([900, 1440])('keeps all tray images visible and preserves their places at %d px', (width) => {
     const workflow = createWorkflowForTemplate('qsort', width, 1000, 24);
     const pre = workflow.widgets.find(widget => widget.kind === 'pre-sort')!;
-    if (pre.kind !== 'pre-sort') throw new Error('Missing pre-sort');
     const stageId = workflow.stages.find(stage => stage.kind === 'qsort')!.id;
     const widget = getQSortWidget(workflow, stageId)!;
     for (const split of [0, 13]) {
@@ -361,6 +310,7 @@ describe('stageSurface layout', () => {
       const scene = buildStageSurfaceScene(workflow, stageId, cards, null, 'sort', viewport);
       const surface = scene.surfaces.find(entry => entry.kind === 'qsort-stage')!;
       const placed = reflowCardsForStage(cards, workflow, stageId, getDemoCardBounds, viewport, 'sort');
+      expect(placed.map(card => card.id)).toEqual(cards.map(card => card.id));
       const boxes = placed.map(card => ({ x: card.x, y: card.y, ...getQSortCardDisplayDimensions(card, surface, getDemoCardBounds) }));
       boxes.forEach((box, index) => {
         const lane = surface.lanes.find(entry => entry.zoneId === placed[index].widgetAssignments![stageId]!.zoneId)!;
@@ -379,7 +329,9 @@ describe('stageSurface layout', () => {
       } : card);
       const after = reflowCardsForStage(moved, workflow, stageId, getDemoCardBounds, viewport, 'sort');
       expect(after.slice(1).map(card => [card.x, card.y])).toEqual(placed.slice(1).map(card => [card.x, card.y]));
-      expect(surface.buckets.flatMap(bucket => bucket.slots).every(slot => slot.h >= 88)).toBe(true);
+      const slots = surface.buckets.flatMap(bucket => bucket.slots);
+      expect(slots).toHaveLength(24);
+      expect(slots.every(slot => slot.h >= 88)).toBe(true);
     }
   });
 
@@ -407,7 +359,7 @@ describe('stageSurface layout', () => {
     const edgeBucket = surface.buckets[0]!;
     expect(surface.leftColumnRect.y + surface.leftColumnRect.h).toBeLessThan(surface.distributionRect.y);
     expect(surface.lanes[0]!.x + surface.lanes[0]!.w).toBeLessThan(surface.lanes[1]!.x);
-    expect(surface.baselineY).toBeGreaterThan(surface.distributionRect.y);
+    expect(centerBucket.baselineY).toBeGreaterThan(surface.distributionRect.y);
     expect(centerBucket.columnHeight).toBeGreaterThan(edgeBucket.columnHeight);
     expect(centerBucket.slots).toHaveLength(centerBucket.capacity);
     expect(centerBucket.slots[0]!.y).toBeLessThan(centerBucket.slots[1]!.y);
@@ -450,18 +402,8 @@ describe('stageSurface layout', () => {
     const workflow = createWorkflowForTemplate('qsort', 1200, 800, 10);
     const qsortStageId = workflow.stages.find((stage) => stage.kind === 'qsort')!.id;
     const qsortWidget = getQSortWidget(workflow, qsortStageId)!;
-    const zeroCapacityBuckets = qsortWidget.buckets.map((bucket, index) =>
-      index === 0 ? ({ ...bucket, capacity: 0 } satisfies QSortBucketData) : bucket
-    );
-    const nextWorkflow = {
-      ...workflow,
-      widgets: workflow.widgets.map((widget) =>
-        widget.kind === 'qsort' && widget.id === qsortWidget.id
-          ? ({ ...widget, buckets: zeroCapacityBuckets } satisfies QSortWidgetData)
-          : widget
-      ),
-    };
-    const scene = buildStageSurfaceScene(nextWorkflow, qsortStageId, [], null, 'sort', { width: 1200, height: 800 });
+    qsortWidget.buckets[0].capacity = 0;
+    const scene = buildStageSurfaceScene(workflow, qsortStageId, [], null, 'sort', { width: 1200, height: 800 });
     const surface = scene.surfaces.find((entry) => entry.kind === 'qsort-stage');
     expect(surface?.kind).toBe('qsort-stage');
     if (!surface || surface.kind !== 'qsort-stage') return;
@@ -476,17 +418,7 @@ describe('stageSurface layout', () => {
     const qsortStageId = workflow.stages.find((stage) => stage.kind === 'qsort')!.id;
     const qsortWidget = getQSortWidget(workflow, qsortStageId)!;
     const bucket = qsortWidget.buckets[0]!;
-    const limitedWorkflow = {
-      ...workflow,
-      widgets: workflow.widgets.map((widget) =>
-        widget.kind === 'qsort' && widget.id === qsortWidget.id
-          ? ({
-              ...widget,
-              buckets: [{ ...bucket, capacity: 2 }, ...qsortWidget.buckets.slice(1)],
-            } satisfies QSortWidgetData)
-          : widget
-      ),
-    };
+    bucket.capacity = 2;
 
     let cards: CardData[] = [
       { ...makeCard('card-a'), widgetAssignments: { [qsortStageId]: { widgetId: qsortWidget.id, zoneId: bucket.id, order: 0 } } },
@@ -496,7 +428,7 @@ describe('stageSurface layout', () => {
 
     let reflowed = reflowCardsForStage(
       cards,
-      limitedWorkflow,
+      workflow,
       qsortStageId,
       getCardBounds,
       { width: 1200, height: 800 },
@@ -512,7 +444,7 @@ describe('stageSurface layout', () => {
     cards = reflowed.filter((card) => card.id !== 'card-a');
     reflowed = reflowCardsForStage(
       cards,
-      limitedWorkflow,
+      workflow,
       qsortStageId,
       getCardBounds,
       { width: 1200, height: 800 },

@@ -117,7 +117,7 @@ Card sorting, visual sorting and online Q studies have a substantial software hi
 
 Requirements:
 
-- Node.js 20 or newer
+- Node.js 20 (20.19+), 22 (22.12+) or 24 and newer
 - npm 10 or newer
 - a modern desktop browser
 

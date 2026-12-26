@@ -41,7 +41,8 @@ for (const width of [900, 1454]) {
     await page.getByRole('switch', { name: 'Start in full screen', exact: true }).uncheck();
     await page.getByRole('button', { name: 'Start sorting' }).click();
     await expect(page.getByTestId('recording-status')).toHaveText('Recording · 0 actions');
-    await cards(page).locator('img').evaluateAll(images => Promise.all(images.map(image => image.decode())));
+    await expect(cards(page).locator('img')).toHaveCount(15);
+    await cards(page).locator('img').evaluateAll(images => Promise.all(images.map(image => (image as HTMLImageElement).decode())));
     let previous = '';
     let stableSamples = 0;
     await expect.poll(async () => {

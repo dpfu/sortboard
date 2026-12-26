@@ -9,7 +9,7 @@ export interface VideoBlobMetadata {
 const IMAGE_METADATA_TIMEOUT_MS = 2000;
 const POSTER_MAX_DIMENSION = 720;
 
-function normalizeDurationSec(value: unknown) {
+export function normalizeDurationSec(value: unknown) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return undefined;
   return Math.round(value * 100) / 100;
 }
@@ -28,24 +28,20 @@ export function formatDurationLabel(durationSec: number | undefined) {
 
 export async function readImageAspectRatioFromBlob(blob: Blob): Promise<number | undefined> {
   if (typeof createImageBitmap === 'function') {
-    let bitmap: ImageBitmap | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      bitmap = await Promise.race<ImageBitmap | undefined>([
-        createImageBitmap(blob),
-        new Promise<ImageBitmap | undefined>((resolve) => {
-          globalThis.setTimeout(() => resolve(undefined), IMAGE_METADATA_TIMEOUT_MS);
+      const ratio = await Promise.race([
+        createImageBitmap(blob).then(bitmap => {
+          try { return normalizeImageAspectRatio(bitmap.width / bitmap.height); }
+          finally { bitmap.close?.(); }
+        }),
+        new Promise<undefined>(resolve => {
+          timer = setTimeout(() => resolve(undefined), IMAGE_METADATA_TIMEOUT_MS);
         }),
       ]);
-      if (bitmap) {
-        return normalizeImageAspectRatio(bitmap.width / bitmap.height);
-      }
-    } catch {
-      // fallback to HTMLImageElement path
-    } finally {
-      if (bitmap && typeof bitmap.close === 'function') {
-        bitmap.close();
-      }
-    }
+      if (ratio !== undefined) return ratio;
+    } catch { /* Try the HTML image decoder below. */ }
+    finally { clearTimeout(timer); }
   }
 
   if (typeof Image === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {

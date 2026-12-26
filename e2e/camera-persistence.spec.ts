@@ -1,23 +1,7 @@
 import fs from 'node:fs';
 import JSZip from 'jszip';
 import { expect, test, type Page } from '@playwright/test';
-import { exportProjectZip, handleDialog, openFreshApp, waitForAppReady } from './helpers/app';
-
-async function storedRecording(page: Page) {
-  return page.evaluate(async () => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open('sortboard-mvp');
-      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
-    });
-    try {
-      return await new Promise<any>((resolve, reject) => {
-        const req = db.transaction('sessions', 'readonly').objectStore('sessions').getAll();
-        req.onsuccess = () => resolve(req.result.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.recording);
-        req.onerror = () => reject(req.error);
-      });
-    } finally { db.close(); }
-  });
-}
+import { exportProjectZip, handleDialog, openFreshApp, storedRecording, waitForAppReady } from './helpers/app';
 
 async function startOpen(page: Page) {
   await openFreshApp(page);
@@ -25,22 +9,29 @@ async function startOpen(page: Page) {
   await page.getByRole('switch', { name: 'Start in full screen', exact: true }).uncheck();
   await page.getByRole('button', { name: 'Start sorting', exact: true }).click();
   await expect.poll(async () => (await storedRecording(page))?.cameraTrack?.length || 0).toBeGreaterThan(0);
-  return storedRecording(page);
+  // Let the initial camera placement and ResizeObserver run before driving the first scroll.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
 async function observePan(page: Page, duration: number, fail: 'none' | 'database' | 'journal' = 'none') {
-  const before = await storedRecording(page);
+  const before = (await storedRecording(page))?.cameraTrack;
+  if (!before?.length) throw new Error('Missing initial camera');
   const result = await page.getByTestId('board-root').evaluate(async (el, { duration, fail }) => {
     const board = el as HTMLElement;
     const left = board.scrollLeft;
     const top = board.scrollTop;
     const observed: Array<{ x: number; y: number }> = [];
-    const count = { sessions: 0, projects: 0, failures: 0 };
+    const count = {
+      sessions: 0, projects: 0, failures: 0, firstWriteMs: Infinity,
+      interrupted: [] as number[], written: [] as number[],
+    };
     (window as any).cameraWriteCounts = count;
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (...args) {
       if (this.name === 'sessions') {
+        if (!count.sessions) count.firstWriteMs = performance.now() - start;
         count.sessions++;
+        if (fail === 'journal') count.written.push(args[0].recording.cameraTrack.length);
         if (fail === 'database') { count.failures++; throw new DOMException('Interrupted checkpoint', 'AbortError'); }
       }
       if (this.name === 'projects') count.projects++;
@@ -48,7 +39,11 @@ async function observePan(page: Page, duration: number, fail: 'none' | 'database
     };
     const setItem = Storage.prototype.setItem;
     if (fail === 'journal') Storage.prototype.setItem = function (key, value) {
-      if (key.startsWith('sortboard.pending-camera.')) throw new DOMException('Storage unavailable', 'QuotaExceededError');
+      if (key.startsWith('sortboard.pending-camera.')) {
+        const { from, frames } = JSON.parse(value);
+        count.interrupted.push(from + frames.length);
+        throw new DOMException('Storage unavailable', 'QuotaExceededError');
+      }
       setItem.call(this, key, value);
     };
     const capture = () => observed.push({ x: board.scrollLeft - left, y: board.scrollTop - top });
@@ -65,7 +60,7 @@ async function observePan(page: Page, duration: number, fail: 'none' | 'database
     board.removeEventListener('scroll', capture);
     return observed;
   }, { duration, fail });
-  const origin = before.cameraTrack.at(-1);
+  const origin = before.at(-1)!;
   const expected = result.filter((point, i) => !i || point.x !== result[i - 1].x || point.y !== result[i - 1].y)
     .map(point => ({ centerX: Math.round((origin.centerX + point.x / origin.scale) * 100) / 100,
       centerY: Math.round((origin.centerY + point.y / origin.scale) * 100) / 100 }));
@@ -74,16 +69,18 @@ async function observePan(page: Page, duration: number, fail: 'none' | 'database
 }
 
 const journalCount = (page: Page) => page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('sortboard.pending-camera.')).length);
-const cameraTail = (recording: any, start: number) => recording.cameraTrack.slice(start).map(({ centerX, centerY }: any) => ({ centerX, centerY }));
+const cameraTail = (recording: Awaited<ReturnType<typeof storedRecording>>, start: number) =>
+  recording?.cameraTrack?.slice(start).map(({ centerX, centerY }) => ({ centerX, centerY }));
 
 test('batches camera checkpoints without dropping samples through finish, export, and reload', async ({ page }, testInfo) => {
   await startOpen(page);
   const { before, expected } = await observePan(page, 1500);
   await expect.poll(() => journalCount(page)).toBe(0);
   const saved = await storedRecording(page);
-  expect(cameraTail(saved, before.cameraTrack.length)).toEqual(expected);
+  expect(cameraTail(saved, before.length)).toEqual(expected);
   const writes = await page.evaluate(() => (window as any).cameraWriteCounts);
   expect(writes.sessions).toBeGreaterThan(0);
+  expect(writes.firstWriteMs).toBeLessThan(1400);
   expect(writes.sessions).toBeLessThan(8);
   expect(writes.projects).toBeLessThan(8);
   await page.getByRole('button', { name: 'Finish sorting', exact: true }).click();
@@ -91,28 +88,35 @@ test('batches camera checkpoints without dropping samples through finish, export
   const zipPath = await exportProjectZip(page, testInfo.outputDir, 'camera.sortboard.zip');
   const zip = await JSZip.loadAsync(fs.readFileSync(zipPath));
   const sessions = JSON.parse(await zip.file('sessions.json')!.async('string'));
-  expect(sessions[0].recording.cameraTrack).toEqual(saved.cameraTrack);
+  expect(sessions[0].recording.cameraTrack).toEqual(saved?.cameraTrack);
   await page.reload();
   await waitForAppReady(page);
-  expect((await storedRecording(page)).cameraTrack).toEqual(saved.cameraTrack);
+  expect((await storedRecording(page))?.cameraTrack).toEqual(saved?.cameraTrack);
 });
 
 test('recovers the full pending camera path after checkpoint failure and immediate reload', async ({ page }) => {
   await startOpen(page);
   const { before, expected } = await observePan(page, 250, 'database');
+  await expect.poll(() => page.evaluate(() => (window as any).cameraWriteCounts.failures)).toBeGreaterThan(0);
+  expect((await storedRecording(page))?.cameraTrack).toEqual(before);
   await expect.poll(() => journalCount(page)).toBe(1);
   // The journal must survive even when the pagehide checkpoint also fails.
   await page.reload();
   await waitForAppReady(page);
-  expect(cameraTail(await storedRecording(page), before.cameraTrack.length)).toEqual(expected);
+  expect(cameraTail(await storedRecording(page), before.length)).toEqual(expected);
   await expect.poll(() => journalCount(page)).toBe(0);
 });
 
 test('keeps eager recording saves when recovery storage is unavailable', async ({ page }) => {
   await startOpen(page);
   const { before, expected } = await observePan(page, 250, 'journal');
-  await expect.poll(async () => cameraTail(await storedRecording(page), before.cameraTrack.length)).toEqual(expected);
-  expect((await page.evaluate(() => (window as any).cameraWriteCounts)).sessions).toBeGreaterThanOrEqual(expected.length);
+  await expect.poll(async () => cameraTail(await storedRecording(page), before.length)).toEqual(expected);
+  // React can commit multiple scroll events together. Every failed checkpoint
+  // must still have its own IndexedDB write at that exact point in the track.
+  const { written, interrupted } = await page.evaluate(() => (window as any).cameraWriteCounts);
+  expect(interrupted.length).toBeGreaterThan(3);
+  expect(interrupted.at(-1)).toBe(before.length + expected.length);
+  expect(written).toEqual(interrupted);
   expect(await journalCount(page)).toBe(0);
 });
 

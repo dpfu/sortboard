@@ -1,34 +1,19 @@
-import { configureQSort, openProjectMenu } from './helpers/app';
-import { test, expect, type Locator, type Page } from '@playwright/test';
+import type { PersistedBoardV1 } from '../src/persist';
+import { test, expect, type Page } from '@playwright/test';
 import {
-  cardFromTop,
+  activeBoard,
+  activeProjectId,
   cards,
-  dragLocatorBy,
+  configureQSort,
+  createTextCardProject,
   dragMouseFromTo,
   handleDialog,
   openFreshApp,
+  seekReplay,
+  testIdOf,
   waitForAppReady,
+  waitForStableBox,
 } from './helpers/app';
-
-async function createEmptyProjectWithTextCards(page: Page, count: number) {
-  await openFreshApp(page);
-  await openProjectMenu(page);
-  await page.getByRole('button', { name: 'New' }).click();
-  await expect(cards(page)).toHaveCount(0);
-
-  const cardTestIds: string[] = [];
-  for (let index = 0; index < count; index += 1) {
-    await page.getByRole('button', { name: 'Text card' }).click();
-    await expect(cards(page)).toHaveCount(index + 1);
-    const testId = await cards(page).nth(index).getAttribute('data-testid');
-    if (!testId) {
-      throw new Error(`Missing test id for text card ${index + 1}`);
-    }
-    cardTestIds.push(testId);
-  }
-
-  return cardTestIds;
-}
 
 async function dragCardTo(page: Page, cardTestId: string, targetTestId: string) {
   const card = page.getByTestId(cardTestId);
@@ -36,22 +21,7 @@ async function dragCardTo(page: Page, cardTestId: string, targetTestId: string) 
   await expect(card).toBeVisible();
   await expect(target).toBeVisible();
 
-  let previousBoxKey = '';
-  let stableSamples = 0;
-  await expect
-    .poll(async () => {
-      const box = await card.boundingBox();
-      if (!box) {
-        previousBoxKey = '';
-        stableSamples = 0;
-        return false;
-      }
-      const boxKey = [box.x, box.y, box.width, box.height].map(Math.round).join(':');
-      stableSamples = boxKey === previousBoxKey ? stableSamples + 1 : 1;
-      previousBoxKey = boxKey;
-      return stableSamples >= 3;
-    }, { message: `wait for ${cardTestId} to finish reflowing` })
-    .toBe(true);
+  await waitForStableBox(card, cardTestId);
 
   // Q-Sort slots reflow after assignments; resolve fresh viewport bounds.
   const cardBox = await card.boundingBox();
@@ -68,30 +38,8 @@ async function dragCardTo(page: Page, cardTestId: string, targetTestId: string) 
   return cardBox;
 }
 
-async function testIdOf(locator: Locator) {
-  const testId = await locator.getAttribute('data-testid');
-  if (!testId) {
-    throw new Error('Expected locator to have a data-testid');
-  }
-  return testId;
-}
-
-async function seekReplay(page: Page, fraction: number) {
-  const timeline = page.getByTestId('replay-timeline');
-  await expect(timeline).toBeVisible();
-  const box = await timeline.boundingBox();
-  if (!box) {
-    throw new Error('Missing replay timeline bounds');
-  }
-  const x = box.x + Math.max(1, Math.min(box.width - 1, box.width * fraction));
-  const y = box.y + box.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.up();
-}
-
 test('@smoke completes a closed sort through the UI and replays it', async ({ page }) => {
-  const cardTestIds = await createEmptyProjectWithTextCards(page, 4);
+  const cardTestIds = await createTextCardProject(page, 4);
 
   await page.getByRole('button', { name: 'Closed sort' }).click();
   const categorySurfaces = page.locator('[data-testid^="surface-sink-"]');
@@ -143,7 +91,7 @@ test('@smoke completes a closed sort through the UI and replays it', async ({ pa
 });
 
 test('@smoke completes both q-sort stages through the UI and replays them', async ({ page }) => {
-  const cardTestIds = await createEmptyProjectWithTextCards(page, 4);
+  const cardTestIds = await createTextCardProject(page, 4);
 
   await page.getByRole('button', { name: 'Q-Sort' }).click();
   await configureQSort(page);
@@ -165,6 +113,7 @@ test('@smoke completes both q-sort stages through the UI and replays them', asyn
       a.right < b.left || b.right < a.left || a.bottom < b.top || b.bottom < a.top
     ));
   })).toBe(true);
+  expect((await activeBoard(page))?.activeSessionId).toBeTruthy();
   const laneCardIds: string[][] = [[], []];
   const preSortCounts = [0, 0];
   for (const [index, cardTestId] of cardTestIds.slice().reverse().entries()) {
@@ -286,43 +235,20 @@ test('@smoke completes both q-sort stages through the UI and replays them', asyn
 });
 
 async function seedClosedSortCompleteState(page: Page) {
-  await page.evaluate(async () => {
-    const activeProjectId = await new Promise<string | null>((resolve, reject) => {
-      const request = window.indexedDB.open('sortboard-mvp');
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const db = request.result;
-        const tx = db.transaction(['meta'], 'readonly');
-        const get = tx.objectStore('meta').get('activeProjectId');
-        get.onerror = () => reject(get.error);
-        get.onsuccess = () => {
-          const value = (get.result as { value?: string } | undefined)?.value ?? null;
-          db.close();
-          resolve(value);
-        };
-      };
-    });
-
-    if (!activeProjectId) {
-      throw new Error('Missing active project id');
-    }
-
+  await page.evaluate(async activeProjectId => {
     await new Promise<void>((resolve, reject) => {
       const request = window.indexedDB.open('sortboard-mvp');
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {
         const db = request.result;
         const tx = db.transaction(['boards'], 'readwrite');
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error ?? new Error('Failed to commit test fixture')); };
         const boards = tx.objectStore('boards');
         const get = boards.get(activeProjectId);
         get.onerror = () => reject(get.error);
         get.onsuccess = () => {
-          const board = get.result as {
-            workflow?: { stages: Array<{ id: string }>; widgets: Array<{ id: string; kind: string }> };
-            cards: Array<{ widgetAssignments?: Record<string, { widgetId: string; zoneId: string; order: number }> }>;
-            activeStageId?: string | null;
-            updatedAt?: number;
-          };
+          const board = get.result as PersistedBoardV1;
           const stageId = board.workflow?.stages[0]?.id;
           const categoryId = board.workflow?.widgets.find((widget) => widget.kind === 'category')?.id;
           if (!stageId || !categoryId) {
@@ -342,78 +268,32 @@ async function seedClosedSortCompleteState(page: Page) {
               },
             },
           }));
-          const put = boards.put(board, activeProjectId);
-          put.onerror = () => reject(put.error);
-          put.onsuccess = () => {
-            db.close();
-            resolve();
-          };
+          boards.put(board, activeProjectId);
         };
       };
     });
-  });
+  }, await activeProjectId(page));
 }
 
 async function seedOpenReplaySessions(page: Page) {
-  await page.evaluate(async () => {
-    const activeProjectId = await new Promise<string | null>((resolve, reject) => {
-      const request = window.indexedDB.open('sortboard-mvp');
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const db = request.result;
-        const tx = db.transaction(['meta'], 'readonly');
-        const get = tx.objectStore('meta').get('activeProjectId');
-        get.onerror = () => reject(get.error);
-        get.onsuccess = () => {
-          const value = (get.result as { value?: string } | undefined)?.value ?? null;
-          db.close();
-          resolve(value);
-        };
-      };
-    });
-
-    if (!activeProjectId) {
-      throw new Error('Missing active project id');
-    }
-
+  await page.evaluate(async activeProjectId => {
     await new Promise<void>((resolve, reject) => {
       const request = window.indexedDB.open('sortboard-mvp');
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {
         const db = request.result;
         const tx = db.transaction(['boards', 'sessions'], 'readwrite');
+        tx.oncomplete = () => { db.close(); resolve(); };
+        tx.onabort = () => { db.close(); reject(tx.error ?? new Error('Failed to commit test fixture')); };
         const boards = tx.objectStore('boards');
         const sessions = tx.objectStore('sessions');
         const get = boards.get(activeProjectId);
         get.onerror = () => reject(get.error);
         get.onsuccess = () => {
-          const board = get.result as {
-            id: string;
-            cardW: number;
-            cardH: number;
-            cardLayoutMode: 'as-is' | 'fixed-16-9' | 'fixed-9-16';
-            sortConfig: { type: 'open' | 'closed' | 'qsort' };
-            workflow: {
-              templateId: 'open' | 'closed' | 'qsort';
-              stages: Array<{ id: string; kind: string; name: string; order: number }>;
-              widgets: Array<Record<string, unknown>>;
-            };
-            activeStageId?: string;
-            cards: Array<{
-              id: string;
-              x: number;
-              y: number;
-              z: number;
-              kind: string;
-              meta: Record<string, unknown>;
-              createdAt: number;
-            }>;
-            updatedAt?: number;
-            activeSessionId?: string;
-          };
+          const board = get.result as PersistedBoardV1;
           const baseCards = board.cards.map((card) => ({ ...card }));
           const leadCard = baseCards[0];
-          const secondCard = baseCards[1] || leadCard;
+          const secondCard = baseCards[1];
           if (!leadCard || !secondCard) {
             reject(new Error('Missing cards for replay session seeding'));
             return;
@@ -421,6 +301,17 @@ async function seedOpenReplaySessions(page: Page) {
 
           const sessionOneId = '2026-01-01T00:00:01.000Z';
           const sessionTwoId = '2026-01-01T00:00:02.000Z';
+          const initial = {
+            cardW: board.cardW,
+            cardH: board.cardH,
+            boardW: 1200,
+            boardH: 800,
+            sortConfig: board.sortConfig,
+            cardLayoutModeAtStart: board.cardLayoutMode,
+            workflowAtStart: board.workflow,
+            activeStageIdAtStart: board.activeStageId,
+            cardsAtStart: baseCards,
+          };
           const sessionOne = {
             version: 1,
             id: sessionOneId,
@@ -429,15 +320,7 @@ async function seedOpenReplaySessions(page: Page) {
             recording: {
               version: 5,
               createdAt: sessionOneId,
-              cardW: board.cardW,
-              cardH: board.cardH,
-              boardW: 1200,
-              boardH: 800,
-              sortConfig: board.sortConfig,
-              cardLayoutModeAtStart: board.cardLayoutMode,
-              workflowAtStart: board.workflow,
-              activeStageIdAtStart: board.activeStageId,
-              cardsAtStart: baseCards,
+              ...initial,
               segments: [
                 {
                   type: 'drag',
@@ -466,15 +349,7 @@ async function seedOpenReplaySessions(page: Page) {
             recording: {
               version: 5,
               createdAt: sessionTwoId,
-              cardW: board.cardW,
-              cardH: board.cardH,
-              boardW: 1200,
-              boardH: 800,
-              sortConfig: board.sortConfig,
-              cardLayoutModeAtStart: board.cardLayoutMode,
-              workflowAtStart: board.workflow,
-              activeStageIdAtStart: board.activeStageId,
-              cardsAtStart: baseCards,
+              ...initial,
               segments: [
                 {
                   type: 'drag',
@@ -514,30 +389,13 @@ async function seedOpenReplaySessions(page: Page) {
 
           board.updatedAt = Date.now();
           board.activeSessionId = sessionTwoId;
-          const putBoard = boards.put(board, activeProjectId);
-          const putOne = sessions.put(sessionOne, sessionOneId);
-          const putTwo = sessions.put(sessionTwo, sessionTwoId);
-
-          let pending = 3;
-          const done = () => {
-            pending -= 1;
-            if (pending === 0) {
-              db.close();
-              resolve();
-            }
-          };
-          const fail = (error?: DOMException | null) => reject(error || new Error('Failed to seed replay sessions'));
-
-          putBoard.onerror = () => fail(putBoard.error);
-          putOne.onerror = () => fail(putOne.error);
-          putTwo.onerror = () => fail(putTwo.error);
-          putBoard.onsuccess = done;
-          putOne.onsuccess = done;
-          putTwo.onsuccess = done;
+          boards.put(board, activeProjectId);
+          sessions.put(sessionOne, sessionOneId);
+          sessions.put(sessionTwo, sessionTwoId);
         };
       };
     });
-  });
+  }, await activeProjectId(page));
 }
 
 test('handles leave-sort confirmation and replay session controls', async ({ page }) => {
@@ -578,11 +436,13 @@ test('handles leave-sort confirmation and replay session controls', async ({ pag
   if (!box) {
     throw new Error('Missing replay timeline bounds');
   }
-  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2);
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width * 0.6, box.y + box.height / 2, { steps: 4 });
   await page.mouse.up();
-  await expect(page.locator('.replayTimeLabel')).not.toHaveText('00:00.000');
+  await expect(page.getByRole('button', { name: 'Play recording' })).toBeVisible();
+  await expect.poll(async () => Math.abs(Number(await timeline.getAttribute('aria-valuenow')) - 780))
+    .toBeLessThanOrEqual(Math.ceil(1300 / box.width) + 1);
 
   await page.getByRole('button', { name: 'Go to start' }).click();
   await expect(page.locator('.replayTimeLabel')).toHaveText('00:00.000');
@@ -607,7 +467,9 @@ test('adds and removes a closed-sort category and renders closed surfaces in rep
   await closedSurfaces.last().click();
   await page.getByRole('button', { name: 'Remove category' }).click();
   await expect(closedSurfaces).toHaveCount(1);
-  await page.waitForTimeout(700);
+  const remaining = await testIdOf(closedSurfaces.first());
+  await expect.poll(async () => (await activeBoard(page))?.workflow.widgets
+    .filter(w => w.kind === 'category').map(w => `surface-sink-${w.id}-content`)).toEqual([remaining]);
 
   await seedClosedSortCompleteState(page);
   await page.reload();

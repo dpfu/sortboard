@@ -81,6 +81,26 @@ function recording(): RecordingSession {
 }
 
 describe('replay index discrete state', () => {
+  it('clips an earlier settle animation at the next move of the same card', () => {
+    const session = recording();
+    session.segments = [0, 1].map(index => ({
+      type: 'drag', id: String(index), cardId: startCard.id,
+      t0: 10 + index * 56, t1: 20 + index * 56, settleMs: 180,
+      from: { x: 32 * index, y: 0 }, path: [[10 + index * 56, 32 * index, 0]],
+      drop: { x: 32 * (index + 1), y: 0 }, final: { x: 32 * (index + 1), y: 0 },
+    }));
+    const index = buildReplayIndex(session);
+    expect([20, 76, 200, 256].map(t => replayCardsAt(session, index, t)[0].x)).toEqual([32, 64, 64, 64]);
+  });
+
+  it('compares the first completed move to the starting pose and orders markers by settle time', () => {
+    const session = recording();
+    session.cardsAtStart = [startCard, { ...startCard, id: 'other', x: 200 }];
+    const index = buildReplayIndex(session);
+    expect(index.markers.map(marker => marker.t)).toEqual([40, 50, 70]);
+    expect(index.markers[0].score).toBe(1);
+  });
+
   it('indexes assignment and stage events by their application time', () => {
     const session = recording();
     const index = buildReplayIndex(session);
@@ -95,6 +115,7 @@ describe('replay index discrete state', () => {
     expect(replayStageIdAt(session, index, 50)).toBe('q');
 
     const afterLaterDrop = replayCardsAt(session, index, 70)[0]!;
+    expect(afterLaterDrop.x).toBe(20);
     expect(afterLaterDrop.widgetAssignments?.pre?.zoneId).toBe('plus');
     expect(afterLaterDrop.widgetAssignments?.q?.zoneId).toBe('bucket-1');
   });

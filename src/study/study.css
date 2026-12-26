@@ -106,7 +106,6 @@
 .studySortPrompt small { font-size: 11px; color: #5e7565; }
 .studySortPrompt strong { font-size: clamp(14px, 1.4vw, 19px); line-height: 1.35; }
 .sortBar.sortBar--study { display: flex; min-height: 82px; gap: 18px; align-items: center; padding: 12px 24px; box-sizing: border-box; }
-.studyScaleAnchors { display: flex; justify-content: space-between; font-size: 12px; color: #42614d; gap: 16px; padding: 8px 0; }
 .studyStatus { font-size: 13px; color: #496a54; }
 .studyStatus[role=alert] { color: #9b2f32; }
 .sortBar.sortBar--studyClean { height: 56px; min-height: 56px; padding: 0 24px; gap: 16px; }
@@ -129,14 +128,14 @@
 .boardSurface--study .widgetBucket.is-center { background: transparent; }
 .boardSurface--study .widgetBucket.is-valid .widgetBucket__slot { background: #e5eee7; border-color: #86a28d; }
 .boardSurface--study .widgetBucket.is-full .widgetBucket__slot { border-color: var(--warning); }
-.studySetup { width: min(720px, calc(100vw - 40px)); max-height: calc(100vh - 48px); padding: 0; color: var(--ink); border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 24px 80px #183a2529; }
+.studySetup { width: min(720px, calc(100vw - 40px)); max-height: calc(100vh - 48px); padding: 0; color: var(--ink); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 24px 80px #183a2529; }
 .studySetup::backdrop { background: #142d224d; }
 .studySetup form { display: flex; flex-direction: column; max-height: calc(100vh - 50px); }
 .studySetup header, .studySetup footer { display: flex; align-items: center; gap: 12px; padding: 16px 24px; background: var(--surface, white); }
-.studySetup header { justify-content: space-between; border-bottom: 1px solid var(--border); }
+.studySetup header { justify-content: space-between; border-bottom: 1px solid var(--line); }
 .studySetup h2 { margin: 0; font-size: 20px; }
 .studySetup h3 { margin: 0 0 16px; font-size: 15px; }
-.studySetup footer { justify-content: flex-end; border-top: 1px solid var(--border); }
+.studySetup footer { justify-content: flex-end; border-top: 1px solid var(--line); }
 .studySetup footer p { flex: 1; margin: 0; color: #9b2f32; font-size: 13px; }
 .studySetup__body { overflow-y: auto; border: 0; margin: 0; padding: 24px; display: flex; flex-direction: column; gap: 28px; }
 .studySetup label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }

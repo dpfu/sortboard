@@ -1,136 +1,43 @@
-import { configureQSort, openProjectMenu } from './helpers/app';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { cardFromTop, cards, dragLocatorBy, dragMouseFromTo, openFreshApp, waitForAppReady } from './helpers/app';
+import {
+  cardPoint,
+  configureQSort,
+  createTextCardProject,
+  dragLocatorBy,
+  dragMouseFromTo,
+  expectCardNear,
+  pointDistance,
+  seekReplay,
+  settledCardPoint,
+  storedRecording,
+  waitForAppReady,
+  waitForStableBox,
+} from './helpers/app';
 
 type Point = { x: number; y: number };
 
 async function createSingleCardProject(page: Page) {
-  await openFreshApp(page);
-  await openProjectMenu(page);
-  await page.getByRole('button', { name: 'New' }).click();
-  await expect(cards(page)).toHaveCount(0);
-  await page.getByRole('button', { name: 'Text card' }).click();
-  await expect(cards(page)).toHaveCount(1);
-
-  const card = await cardFromTop(page);
-  const testId = await card.getAttribute('data-testid');
-  if (!testId) {
-    throw new Error('Expected the text card to have a test id');
-  }
-  return page.getByTestId(testId);
-}
-
-async function cardPoint(card: Locator): Promise<Point> {
-  return card.evaluate((element) => {
-    const transform = window.getComputedStyle(element).transform;
-    if (!transform || transform === 'none') return { x: 0, y: 0 };
-    const matrix = new DOMMatrixReadOnly(transform);
-    return { x: matrix.m41, y: matrix.m42 };
-  });
-}
-
-function pointDistance(a: Point, b: Point) {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-async function settledCardPoint(card: Locator) {
-  let previous: Point | null = null;
-  let stableSamples = 0;
-  await expect
-    .poll(async () => {
-      const current = await cardPoint(card);
-      stableSamples = previous && pointDistance(previous, current) < 0.5 ? stableSamples + 1 : 0;
-      previous = current;
-      return stableSamples;
-    }, { message: 'wait for the card position to settle' })
-    .toBeGreaterThanOrEqual(2);
-  return cardPoint(card);
-}
-
-async function expectCardNear(card: Locator, expected: Point, tolerance = 5) {
-  await expect
-    .poll(async () => pointDistance(await cardPoint(card), expected), {
-      message: `expected card near (${Math.round(expected.x)}, ${Math.round(expected.y)})`,
-    })
-    .toBeLessThanOrEqual(tolerance);
-}
-
-async function seekReplay(page: Page, fraction: number) {
-  const timeline = page.getByTestId('replay-timeline');
-  await expect(timeline).toBeVisible();
-  const box = await timeline.boundingBox();
-  if (!box) {
-    throw new Error('Missing replay timeline bounds');
-  }
-
-  const x = box.x + Math.max(1, Math.min(box.width - 1, box.width * fraction));
-  const y = box.y + box.height / 2;
-  await page.mouse.move(x, y);
-  await page.mouse.down();
-  await page.mouse.up();
+  const [id] = await createTextCardProject(page, 1);
+  return page.getByTestId(id);
 }
 
 async function recordedDragMidpointFraction(page: Page) {
   let result: { midpoint: number; duration: number } | null = null;
   await expect
     .poll(async () => {
-      result = await page.evaluate(async () => {
-        const db = await new Promise<IDBDatabase>((resolve, reject) => {
-          const request = window.indexedDB.open('sortboard-mvp');
-          request.onerror = () => reject(request.error);
-          request.onsuccess = () => resolve(request.result);
-        });
-        const sessions = await new Promise<
-          Array<{
-            updatedAt: number;
-            recording?: {
-              elapsedMs?: number;
-              segments?: Array<{ type: string; t0: number; t1: number; settleMs?: number }>;
-            };
-          }>
-        >((resolve, reject) => {
-          const request = db.transaction('sessions', 'readonly').objectStore('sessions').getAll();
-          request.onerror = () => reject(request.error);
-          request.onsuccess = () => resolve(request.result);
-        });
-        db.close();
-
-        const recording = sessions.sort((a, b) => b.updatedAt - a.updatedAt)[0]?.recording;
-        const segments = recording?.segments || [];
-        const drag = segments.find((segment) => segment.type === 'drag');
-        if (!drag) return null;
-        const duration = Math.max(
-          recording?.elapsedMs ?? 1,
-          ...segments.map((segment) => segment.t1 + (segment.settleMs || 0))
-        );
-        return { midpoint: (drag.t0 + drag.t1) / 2, duration };
-      });
-      return result !== null;
+      const recording = await storedRecording(page);
+      const segments = recording?.segments ?? [];
+      const drag = segments.find(segment => segment.type === 'drag');
+      if (!drag) return false;
+      const duration = Math.max(recording?.elapsedMs ?? 1, ...segments.map(s => s.t1 + (s.settleMs || 0)));
+      result = { midpoint: (drag.t0 + drag.t1) / 2, duration };
+      return true;
     }, { message: 'wait for the physical drag recording to persist' })
     .toBe(true);
 
   const timeline = page.getByTestId('replay-timeline');
   await expect(timeline).toHaveAttribute('aria-valuemax', String(result!.duration));
   return result!.midpoint / result!.duration;
-}
-
-async function waitForStableBox(locator: Locator, label: string) {
-  let previousKey = '';
-  let stableSamples = 0;
-  await expect
-    .poll(async () => {
-      const box = await locator.boundingBox();
-      if (!box) {
-        previousKey = '';
-        stableSamples = 0;
-        return false;
-      }
-      const key = [box.x, box.y, box.width, box.height].map(Math.round).join(':');
-      stableSamples = key === previousKey ? stableSamples + 1 : 1;
-      previousKey = key;
-      return stableSamples >= 3;
-    }, { message: `wait for ${label} to finish reflowing`, timeout: 10_000 })
-    .toBe(true);
 }
 
 async function completeOpenSession(page: Page, delta: Point) {
@@ -226,12 +133,6 @@ test.describe('replay state isolation', () => {
 
     const sessionButtons = page.getByTestId('replay-sessions').getByRole('button');
     await expect(sessionButtons).toHaveCount(1);
-    const firstSessionId = await sessionButtons.first().getAttribute('title');
-    if (!firstSessionId) {
-      throw new Error('Expected the first session button to expose its id');
-    }
-
-    await page.waitForTimeout(10);
     await page.getByRole('button', { name: 'New sorting session' }).click();
     await expect(page.getByRole('button', { name: 'Finish sorting' })).toBeVisible();
     await expectCardNear(card, firstSessionStart);
@@ -243,7 +144,7 @@ test.describe('replay state isolation', () => {
     await page.getByRole('button', { name: 'Finish sorting' }).click();
     await expect(sessionButtons).toHaveCount(2);
 
-    const olderSession = page.getByTestId('replay-sessions').getByTitle(firstSessionId);
+    const olderSession = sessionButtons.last();
     await page.getByRole('button', { name: 'Play recording' }).click();
     await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible();
     await olderSession.click();
@@ -299,8 +200,8 @@ test.describe('replay state isolation', () => {
     const liveLaneCard = page.getByTestId((await card.getAttribute('data-testid'))!);
     const availableSlot = availableBucket.locator('.widgetBucket__slot:not(.is-occupied)').first();
     await expect(availableSlot).toBeVisible();
-    await waitForStableBox(liveLaneCard, 'Q-Sort lane card');
-    await waitForStableBox(availableSlot, 'Q-Sort bucket slot');
+    await waitForStableBox(liveLaneCard, 'Q-Sort lane card', 10_000);
+    await waitForStableBox(availableSlot, 'Q-Sort bucket slot', 10_000);
     await dragCardTo(page, liveLaneCard, availableSlot);
     await expect(availableBucket.locator('.widgetBucket__meta')).toHaveText('1 / 1');
     const endSorting = page.getByRole('button', { name: 'Finish round' });

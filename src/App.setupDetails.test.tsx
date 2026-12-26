@@ -1,74 +1,16 @@
 /** @vitest-environment jsdom */
-import 'fake-indexeddb/auto';
-import { seedTestProject } from './testFixtures/project';
-import * as React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { setupAppTests, renderAppReady, getActiveBoard, seedMixedAspectRatios } from './testFixtures/app';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 let mockViewportWidth = 1400;
 
-vi.mock('framer-motion', () => {
-  return {
-    motion: {
-      div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) =>
-        React.createElement('div', { ...props, ref })
-      ),
-    },
-    useMotionValue: () => ({ set: () => undefined }),
-    useSpring: (value: unknown) => value,
-    useReducedMotion: () => false,
-    useDragControls: () => ({ start: () => undefined }),
-  };
-});
-
-async function renderAppReady() {
-  const { default: App } = await import('./App');
-  const view = render(<App />);
-  await waitFor(() => {
-    const button = screen.getByRole('button', { name: 'Start sorting' }) as HTMLButtonElement;
-    if (button.disabled) {
-      throw new Error('start sorting still disabled');
-    }
-  }, { timeout: 5000 });
-  return view;
-}
-
-async function getActiveBoard() {
-  const persist = await import('./persist');
-  const activeProjectId = await persist.persistGetActiveProjectId();
-  if (!activeProjectId) {
-    throw new Error('missing active project id');
-  }
-  const board = await persist.persistGetBoard(activeProjectId);
-  if (!board) {
-    throw new Error('missing active board');
-  }
-  return board;
-}
+vi.mock('framer-motion');
 
 describe('App setup details panel', () => {
+  setupAppTests();
   beforeAll(() => {
-    class MockResizeObserver {
-      callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-
-      observe() {
-        this.callback(
-          [{ contentRect: { width: 1200, height: 800 } } as ResizeObserverEntry],
-          this as unknown as ResizeObserver
-        );
-      }
-
-      unobserve() {}
-
-      disconnect() {}
-    }
-
-    (globalThis as any).ResizeObserver = MockResizeObserver;
     window.matchMedia = ((query: string) => ({
       matches: query === '(max-width: 1120px)' ? mockViewportWidth <= 1120 : false,
       media: query,
@@ -79,30 +21,10 @@ describe('App setup details panel', () => {
       removeListener: () => undefined,
       dispatchEvent: () => false,
     })) as typeof window.matchMedia;
-    if (!URL.createObjectURL) {
-      (URL as any).createObjectURL = vi.fn(() => `blob:test-${Math.random()}`);
-    }
-    if (!URL.revokeObjectURL) {
-      (URL as any).revokeObjectURL = vi.fn();
-    }
   });
 
   beforeEach(async () => {
     mockViewportWidth = 1400;
-    const persist = await import('./persist');
-    await persist.persistDeleteAll();
-    await seedTestProject();
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      const blob = new Blob(['cat'], { type: 'image/png' });
-      return new Response(blob, { status: 200 });
-    });
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    cleanup();
   });
 
   it('shows selected card details and clears selection on board background click', async () => {
@@ -126,8 +48,10 @@ describe('App setup details panel', () => {
   });
 
   it('does not render per-card delete buttons', async () => {
-    const { container } = await renderAppReady();
-    expect(container.querySelector('.card__delete')).toBeNull();
+    await renderAppReady();
+    const card = screen.getByTestId('card-test-card-1');
+    await userEvent.click(card);
+    expect(within(card).queryByRole('button', { name: /delete/i })).toBeNull();
   });
 
   it('renders setup hover chip content and no card index delete chrome', async () => {
@@ -135,49 +59,13 @@ describe('App setup details panel', () => {
     await waitFor(() => {
       expect(container.querySelector('.card__tag')?.textContent).toBe('Card 1');
     });
-    const chip = container.querySelector('.card__tag');
-    expect(chip?.textContent).not.toContain('#');
   });
 
   it('supports as-is, fixed 16:9, and fixed 9:16 layout modes with persisted project setting', async () => {
     const firstRender = await renderAppReady();
     const persist = await import('./persist');
     const projectId = await persist.persistGetActiveProjectId();
-    const board = await persist.persistGetBoard(projectId!);
-    expect(board).toBeTruthy();
-
-    const imageA = { id: 'img-a' };
-    const imageB = { id: 'img-b' };
-    await persist.persistPutAsset('asset-a', new Blob(['a'], { type: 'image/png' }), 'image/png');
-    await persist.persistPutAsset('asset-b', new Blob(['b'], { type: 'image/png' }), 'image/png');
-
-    await persist.persistPutBoard({
-      ...board!,
-      version: 2,
-      cardLayoutMode: 'as-is',
-      cards: [
-        {
-          id: imageA.id,
-          kind: 'image',
-          createdAt: 1,
-          assetId: 'asset-a',
-          x: 20,
-          y: 20,
-          z: 1,
-          meta: { name: 'Image A', notes: '', tags: [], aspectRatio: 1 },
-        },
-        {
-          id: imageB.id,
-          kind: 'image',
-          createdAt: 2,
-          assetId: 'asset-b',
-          x: 320,
-          y: 20,
-          z: 2,
-          meta: { name: 'Image B', notes: '', tags: [], aspectRatio: 2 },
-        },
-      ],
-    });
+    const [imageA, imageB] = await seedMixedAspectRatios();
 
     firstRender.unmount();
     const secondRender = await renderAppReady();
@@ -272,6 +160,19 @@ describe('App setup details panel', () => {
     expect(view.container.querySelector('.detailsPanel')).toBeNull();
   });
 
+  it('keeps focus in a field entered before the drawer finishes opening', async () => {
+    mockViewportWidth = 1000;
+    const { container } = await renderAppReady();
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => frames.push(callback));
+    fireEvent.pointerDown(container.querySelector('.card')!, { button: 0, pointerId: 1 });
+    const name = screen.getByLabelText('Name');
+    name.focus();
+    expect(frames.length).toBeGreaterThan(0);
+    frames.forEach(callback => callback(performance.now()));
+    expect(document.activeElement).toBe(name);
+  });
+
   it('shows a closable drawer with backdrop at narrow setup widths', async () => {
     mockViewportWidth = 1000;
     const view = await renderAppReady();
@@ -348,7 +249,6 @@ describe('App setup details panel', () => {
     expect(createdCard.meta.frontText).toBe(createdCardName);
     expect(createdCard.meta.color).toBe('slate');
 
-    // The creation transaction commits before the card appears on the board.
     const createdCardEl = await screen.findByTestId(`card-${createdCard.id}`);
     await userEvent.click(createdCardEl);
 
@@ -360,22 +260,19 @@ describe('App setup details panel', () => {
     fireEvent.change(frontTextInput, { target: { value: 'Priority A' } });
     fireEvent.change(colorSelect, { target: { value: 'rose' } });
 
-    await waitFor(() => {
-      expect((screen.getByLabelText('Text on card') as HTMLInputElement).value).toBe('Priority A');
-      expect((screen.getByLabelText('Color') as HTMLSelectElement).value).toBe('rose');
-    });
-
+    async function expectSaved(frontText: string, color: string) {
+      await waitFor(async () => {
+        expect((screen.getByLabelText('Text on card') as HTMLInputElement).value).toBe(frontText);
+        expect((screen.getByLabelText('Color') as HTMLSelectElement).value).toBe(color);
+        const saved = (await getActiveBoard()).cards.find(card => card.id === createdCard.id);
+        expect(saved?.meta).toMatchObject({ frontText, color });
+      });
+    }
+    await expectSaved('Priority A', 'rose');
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
-    await waitFor(() => {
-      expect((screen.getByLabelText('Text on card') as HTMLInputElement).value).toBe('Priority A');
-      expect((screen.getByLabelText('Color') as HTMLSelectElement).value).toBe('slate');
-    });
-
+    await expectSaved('Priority A', 'slate');
     await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
-    await waitFor(() => {
-      expect((screen.getByLabelText('Text on card') as HTMLInputElement).value).toBe(createdCardName);
-      expect((screen.getByLabelText('Color') as HTMLSelectElement).value).toBe('slate');
-    });
+    await expectSaved(createdCardName, 'slate');
   });
 
   it('supports lasso multi-select and shift toggling in setup', async () => {

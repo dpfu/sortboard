@@ -1,6 +1,12 @@
-import { openProjectMenu } from './helpers/app';
 import { test, expect } from '@playwright/test';
-import { cards, handleDialog, openFreshApp, selectedProjectName } from './helpers/app';
+import {
+  activeBoard,
+  cards,
+  handleDialog,
+  openFreshApp,
+  openProjectMenu,
+  selectedProjectName,
+} from './helpers/app';
 
 test('creates, renames, switches, and deletes projects', async ({ page }) => {
   await openFreshApp(page);
@@ -12,7 +18,7 @@ test('creates, renames, switches, and deletes projects', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Text card' }).click();
   await expect(cards(page)).toHaveCount(1);
-  await page.waitForTimeout(700);
+  await expect.poll(async () => (await activeBoard(page))?.cards.length).toBe(1);
 
   await openProjectMenu(page);
   await handleDialog(page, () => page.getByRole('button', { name: 'Rename' }).click(), {

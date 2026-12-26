@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { dissolveSmallStacks } from './stacks';
 import { buildReplayIndex, replayCardsAt } from './replayIndex';
 import { buildStackBadges, stackFrame, stackFrameAt } from './stackRecording';
 import type { CardData, RecordingSession } from './types';
@@ -16,10 +17,17 @@ const recording: RecordingSession = {
 };
 
 describe('recorded groups', () => {
+  it('removes empty and singleton stacks together', () => {
+    const single = { ...group, id: 'single' };
+    const empty = { ...group, id: 'empty' };
+    const result = dissolveSmallStacks([...grouped, { ...cards[0], id: 'last', stackId: single.id }], [empty, single, group]);
+    expect(result.stacks).toEqual([group]);
+    expect(result.cards[2].stackId).toBeUndefined();
+  });
   it('shows membership and the name at the selected time, including a rename after the last move', () => {
     const index = buildReplayIndex(recording);
     expect(index.durationMs).toBe(200);
-    expect(replayCardsAt(recording, index, 0).every(card => !card.stackId)).toBe(true);
+    expect(replayCardsAt(recording, index, 0).map(card => card.stackId)).toEqual([undefined, undefined]);
     expect(replayCardsAt(recording, index, 100).map(card => card.stackId)).toEqual(['group', 'group']);
     expect(stackFrameAt(recording.stackTrack, 150)?.stacks[0].name).toBe('Connections');
     expect(stackFrameAt(recording.stackTrack, 200)?.stacks[0].name).toBe('New name');
@@ -32,7 +40,7 @@ describe('recorded groups', () => {
     expect(badges[0].count).toBe(2);
     const ungroupedRecording = { ...recording, stackTrack: [...recording.stackTrack!, stackFrame(cards, [], 300)] };
     const index = buildReplayIndex(ungroupedRecording);
-    expect(replayCardsAt(ungroupedRecording, index, 300).every(card => !card.stackId)).toBe(true);
+    expect(replayCardsAt(ungroupedRecording, index, 300).map(card => card.stackId)).toEqual([undefined, undefined]);
     expect(stackFrameAt(ungroupedRecording.stackTrack, 300)?.stacks).toEqual([]);
   });
 });

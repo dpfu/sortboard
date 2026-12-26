@@ -2,28 +2,21 @@ import { test, expect, type Page } from '@playwright/test';
 import JSZip from 'jszip';
 import fs from 'node:fs/promises';
 import { buildReplayIndex, poseAt } from '../src/replayIndex';
-import { cards, openFreshApp } from './helpers/app';
+import { cardPoint, cards, expectCardNear, openFreshApp, storedRecording } from './helpers/app';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
 async function readRecording(page: Page) {
-  return page.evaluate(async () => new Promise<any>((resolve, reject) => {
-    const db = indexedDB.open('sortboard-mvp');
-    db.onerror = () => reject(db.error);
-    db.onsuccess = () => {
-      const rows = db.result.transaction('sessions').objectStore('sessions').getAll();
-      rows.onsuccess = () => resolve(rows.result[0]?.recording);
-      rows.onerror = () => reject(rows.error);
-      db.result.close();
-    };
-  }));
+  const recording = await storedRecording(page);
+  if (!recording) throw new Error('Expected a stored recording');
+  return recording;
 }
 
 async function start(page: Page) {
   await openFreshApp(page);
   await button(page, 'Start sorting').click();
   await expect(page.getByTestId('recording-status')).toContainText('0 actions');
-  await expect.poll(async () => !!(await readRecording(page))).toBe(true);
+  await expect.poll(() => storedRecording(page)).toBeDefined();
 }
 
 test('storage failure during startup offers recovery even on a study link', async ({ page }) => {
@@ -100,6 +93,7 @@ test('holds the visible and recorded position during a long pause inside a drag'
   await page.mouse.down();
   await page.mouse.move(from.x + dx * 120, from.y, { steps: 10 });
   await page.waitForTimeout(350);
+  const held = await cardPoint(card);
   const during = await center();
   await page.waitForTimeout(1500);
   const later = await center();
@@ -114,6 +108,7 @@ test('holds the visible and recorded position during a long pause inside a drag'
   const rec = await readRecording(page);
   const index = buildReplayIndex(rec);
   const seg = rec.segments[0];
+  if (seg.type !== 'drag') throw new Error('Missing held drag');
   const at = (offset: number) => poseAt(index, seg.t0 + offset).get(seg.cardId)!;
   expect(at(1950)).toEqual(at(450));
   expect(Math.abs(at(450).x - seg.from.x)).toBeGreaterThan(60);
@@ -122,6 +117,9 @@ test('holds the visible and recorded position during a long pause inside a drag'
   const seek = async (ms: number) => {
     const r = (await slider.boundingBox())!;
     await page.mouse.click(r.x + r.width * ms / index.durationMs, r.y + r.height / 2);
+    await expect.poll(async () => Math.abs(Number(await slider.getAttribute('aria-valuenow')) - ms))
+      .toBeLessThanOrEqual(Math.ceil(index.durationMs / r.width) + 1);
+    await expectCardNear(card, held);
     return center();
   };
   expect(await seek(seg.t0 + 450)).toEqual(await seek(seg.t0 + 1950));
@@ -143,9 +141,11 @@ test('preview events survive export and import without counting as card moves', 
   await expect(page.getByText('Result', { exact: true })).toBeVisible();
   const rec = await readRecording(page);
   expect(rec.segments).toHaveLength(0);
-  expect(rec.events.map((e: any) => e.type)).toEqual(['preview-open', 'preview-close']);
-  expect(rec.events[0].cardId).toBe(rec.events[1].cardId);
-  expect(rec.events[1].tMs).toBeGreaterThanOrEqual(rec.events[0].tMs);
+  const [opened, closed] = rec.events ?? [];
+  expect(rec.events?.map(e => e.type)).toEqual(['preview-open', 'preview-close']);
+  if (opened?.type !== 'preview-open' || closed?.type !== 'preview-close') throw new Error('Missing preview');
+  expect(opened.cardId).toBe(closed.cardId);
+  expect(closed.tMs).toBeGreaterThanOrEqual(opened.tMs);
   await expect(button(page, 'Play recording')).toBeEnabled();
   const download = page.waitForEvent('download');
   await button(page, 'Export project').click();
@@ -157,7 +157,7 @@ test('preview events survive export and import without counting as card moves', 
   await button(page, 'Recordings (1)').click();
   await button(page, 'View').click();
   await page.getByRole('button', { name: /Preview opened/ }).click();
-  await expect(page.getByTestId('replay-timeline')).toHaveAttribute('aria-valuenow', String(rec.events[0].tMs));
+  await expect(page.getByTestId('replay-timeline')).toHaveAttribute('aria-valuenow', String(opened.tMs));
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 

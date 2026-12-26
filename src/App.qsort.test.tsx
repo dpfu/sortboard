@@ -1,96 +1,13 @@
 /** @vitest-environment jsdom */
-import 'fake-indexeddb/auto';
-import { seedTestProject } from './testFixtures/project';
-import * as React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { setupAppTests, renderAppReady, getActiveBoard } from './testFixtures/app';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-vi.mock('framer-motion', () => {
-  return {
-    motion: {
-      div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) =>
-        React.createElement('div', { ...props, ref })
-      ),
-    },
-    useMotionValue: () => ({ set: () => undefined }),
-    useSpring: (value: unknown) => value,
-    useReducedMotion: () => false,
-    useDragControls: () => ({ start: () => undefined }),
-  };
-});
-
-async function renderAppReady() {
-  const { default: App } = await import('./App');
-  const view = render(<App />);
-  await waitFor(() => {
-    const button = screen.getByRole('button', { name: 'Start sorting' }) as HTMLButtonElement;
-    if (button.disabled) {
-      throw new Error('start sorting still disabled');
-    }
-  }, { timeout: 5000 });
-  return view;
-}
-
-async function getActiveBoard() {
-  const persist = await import('./persist');
-  const activeProjectId = await persist.persistGetActiveProjectId();
-  if (!activeProjectId) {
-    throw new Error('missing active project id');
-  }
-  const board = await persist.persistGetBoard(activeProjectId);
-  if (!board) {
-    throw new Error('missing active board');
-  }
-  return { persist, activeProjectId, board };
-}
+vi.mock('framer-motion');
 
 describe('App qsort workflow', () => {
-  beforeAll(() => {
-    class MockResizeObserver {
-      callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-
-      observe() {
-        this.callback(
-          [{ contentRect: { width: 1200, height: 800 } } as ResizeObserverEntry],
-          this as unknown as ResizeObserver
-        );
-      }
-
-      unobserve() {}
-
-      disconnect() {}
-    }
-
-    (globalThis as any).ResizeObserver = MockResizeObserver;
-    if (!URL.createObjectURL) {
-      (URL as any).createObjectURL = vi.fn(() => `blob:test-${Math.random()}`);
-    }
-    if (!URL.revokeObjectURL) {
-      (URL as any).revokeObjectURL = vi.fn();
-    }
-  });
-
-  beforeEach(async () => {
-    const persist = await import('./persist');
-    await persist.persistDeleteAll();
-    await seedTestProject();
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      const blob = new Blob(['cat'], { type: 'image/png' });
-      return new Response(blob, { status: 200 });
-    });
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
+  setupAppTests();
 
   it('requires a task and records a single round with the clean Q-Sort board', async () => {
     await renderAppReady();
@@ -106,7 +23,8 @@ describe('App qsort workflow', () => {
     expect(await screen.findByRole('heading', { name: 'Which images would you keep?' })).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Finish round' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Continue to Q-Sort' })).toBeNull();
-    const { persist, activeProjectId } = await getActiveBoard();
+    const persist = await import('./persist');
+    const { id: activeProjectId } = await getActiveBoard();
     await waitFor(async () => {
       const sessions = await persist.persistListSessions(activeProjectId);
       expect(sessions).toHaveLength(1);
@@ -129,7 +47,8 @@ describe('App qsort workflow', () => {
     expect((screen.getByLabelText('Label at position 1') as HTMLInputElement).value).toBe('Strongly disagree');
     await userEvent.click(screen.getByRole('button', { name: 'Save design' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-    const { persist, activeProjectId } = await getActiveBoard();
+    const persist = await import('./persist');
+    const { id: activeProjectId } = await getActiveBoard();
     const project = (await persist.persistListProjects()).find(p => p.id === activeProjectId)!;
     expect(project.study?.scale.reduce((sum, s) => sum + s.capacity, 0)).toBe(24);
     expect(project.study?.scale[0].label).toBe('Strongly disagree');

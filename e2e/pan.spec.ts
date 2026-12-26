@@ -1,6 +1,5 @@
-import { openProjectMenu, openReplayView } from './helpers/app';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { cards, dragMouseFromTo, openFreshApp } from './helpers/app';
+import { cards, createTextCardProject, dragMouseFromTo, openFreshApp, openReplayView } from './helpers/app';
 
 const scroll = (board: Locator) => board.evaluate(el => ({ x: el.scrollLeft, y: el.scrollTop }));
 const positions = (page: Page) => cards(page).evaluateAll(elements => elements.map(el => {
@@ -94,8 +93,11 @@ test('Space pans over cards, survives key release, and records only camera movem
   await expect.poll(async () => (await positions(page)).at(-1)!.x).toBe(originalCards.at(-1)!.x + 120);
   const finalView = await scroll(board);
   await page.getByRole('button', { name: 'Finish sorting' }).click();
-  await page.getByTestId('replay-timeline').focus();
-  await page.keyboard.press('End');
+  const timeline = page.getByTestId('replay-timeline');
+  await timeline.press('Home');
+  await expect(timeline).toHaveAttribute('aria-valuenow', '0');
+  await expectScroll(board, before);
+  await timeline.press('End');
   await expectScroll(board, finalView);
   await expect.poll(async () => (await positions(page)).at(-1)!.x).toBe(originalCards.at(-1)!.x + 120);
 
@@ -126,12 +128,7 @@ test('Space pans over cards, survives key release, and records only camera movem
 });
 
 test('keeps Space in text fields and controls, and clears hand mode on blur and cancellation', async ({ page }) => {
-  await openFreshApp(page);
-  await openProjectMenu(page);
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await expect(cards(page)).toHaveCount(0);
-  await page.getByRole('button', { name: 'Text card', exact: true }).click();
-  await expect(cards(page)).toHaveCount(1);
+  await createTextCardProject(page, 1);
   const board = page.getByTestId('board-root');
   const card = cards(page).first();
   const field = page.getByLabel('Text on card', { exact: true });
@@ -185,12 +182,7 @@ test('keeps Space in text fields and controls, and clears hand mode on blur and 
 });
 
 test('supports middle-button panning and Shift lasso in world coordinates after a pan', async ({ page }) => {
-  await openFreshApp(page);
-  await openProjectMenu(page);
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await expect(cards(page)).toHaveCount(0);
-  await page.getByRole('button', { name: 'Text card', exact: true }).click();
-  await expect(cards(page)).toHaveCount(1);
+  await createTextCardProject(page, 1);
   const board = page.getByTestId('board-root');
   const card = cards(page).first();
   await board.focus();
@@ -216,12 +208,7 @@ test('supports middle-button panning and Shift lasso in world coordinates after 
 });
 
 test('places cards in space revealed by panning and replays negative world coordinates', async ({ page }) => {
-  await openFreshApp(page);
-  await openProjectMenu(page);
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await expect(cards(page)).toHaveCount(0);
-  await page.getByRole('button', { name: 'Text card', exact: true }).click();
-  await expect(cards(page)).toHaveCount(1);
+  await createTextCardProject(page, 1);
   await page.getByRole('button', { name: 'Start sorting' }).click();
   await expect(page.getByText('Recording · 0 actions', { exact: true })).toBeVisible();
   const board = page.getByTestId('board-root');
@@ -238,8 +225,11 @@ test('places cards in space revealed by panning and replays negative world coord
   expect((await positions(page))[0].x).toBeLessThan(0);
   const finalView = await scroll(board);
   await page.getByRole('button', { name: 'Finish sorting' }).click();
-  await page.getByTestId('replay-timeline').focus();
-  await page.keyboard.press('End');
+  const timeline = page.getByTestId('replay-timeline');
+  await timeline.press('Home');
+  await expect(timeline).toHaveAttribute('aria-valuenow', '0');
+  await expectScroll(board, before);
+  await timeline.press('End');
   await expectScroll(board, finalView);
   await expect.poll(async () => (await positions(page))[0].x).toBe(initialPosition.x - 200);
 });

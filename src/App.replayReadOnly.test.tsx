@@ -1,11 +1,9 @@
 /** @vitest-environment jsdom */
-import 'fake-indexeddb/auto';
-import * as React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { setupAppTests, renderAppReady } from './testFixtures/app';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  persistDeleteAll,
   persistGetBoard,
   persistListSessions,
   persistPutBoard,
@@ -17,52 +15,7 @@ import {
 import type { CardData, RecordingSession } from './types';
 import { createWorkflowForTemplate, WIDGET_ZONE_CONTENT } from './workflow';
 
-type MotionDivProps = React.HTMLAttributes<HTMLDivElement> & {
-  animate?: { x?: number; y?: number };
-  drag?: unknown;
-  dragControls?: unknown;
-  dragListener?: unknown;
-  dragConstraints?: unknown;
-  dragMomentum?: unknown;
-  dragElastic?: unknown;
-  transition?: unknown;
-  whileDrag?: unknown;
-  onDrag?: unknown;
-  onDragStart?: unknown;
-  onDragEnd?: unknown;
-};
-
-vi.mock('framer-motion', () => ({
-  motion: {
-    div: React.forwardRef<HTMLDivElement, MotionDivProps>((props, ref) => {
-      const {
-        animate,
-        drag: _drag,
-        dragControls: _dragControls,
-        dragListener: _dragListener,
-        dragConstraints: _dragConstraints,
-        dragMomentum: _dragMomentum,
-        dragElastic: _dragElastic,
-        transition: _transition,
-        whileDrag: _whileDrag,
-        onDrag: _onDrag,
-        onDragStart: _onDragStart,
-        onDragEnd: _onDragEnd,
-        ...divProps
-      } = props;
-      return React.createElement('div', {
-        ...divProps,
-        ref,
-        'data-replay-x': animate?.x,
-        'data-replay-y': animate?.y,
-      });
-    }),
-  },
-  useMotionValue: () => ({ set: () => undefined }),
-  useSpring: (value: unknown) => value,
-  useReducedMotion: () => false,
-  useDragControls: () => ({ start: () => undefined }),
-}));
+vi.mock('framer-motion');
 
 const PROJECT_ID = 'replay-read-only-project';
 const LIVE_CARDS: CardData[] = [
@@ -86,23 +39,8 @@ const LIVE_CARDS: CardData[] = [
   },
 ];
 
-function cloneCards(cards: CardData[]) {
-  return cards.map((card) => ({
-    ...card,
-    meta: { ...card.meta, tags: [...card.meta.tags] },
-    widgetAssignments: card.widgetAssignments
-      ? Object.fromEntries(
-          Object.entries(card.widgetAssignments).map(([stageId, assignment]) => [
-            stageId,
-            assignment ? { ...assignment } : assignment,
-          ])
-        )
-      : undefined,
-  }));
-}
-
 function openRecording(id: string, startX: number, finalX: number, label: string): RecordingSession {
-  const cardsAtStart = cloneCards(LIVE_CARDS).map((card, index) =>
+  const cardsAtStart = structuredClone(LIVE_CARDS).map((card, index) =>
     index === 0
       ? {
           ...card,
@@ -156,7 +94,7 @@ function qRecording(id: string) {
     (widget): widget is Extract<(typeof workflow.widgets)[number], { kind: 'qsort' }> =>
       widget.kind === 'qsort' && widget.stageId === qsortStage.id
   )!;
-  const cardsAtStart = cloneCards(LIVE_CARDS).map((card, index) => ({
+  const cardsAtStart = structuredClone(LIVE_CARDS).map((card, index) => ({
     ...card,
     x: 80 + index * 30,
     y: 120 + index * 20,
@@ -228,7 +166,7 @@ async function seedProject(recordings: RecordingSession[] = []) {
     cardLayoutMode: 'fixed-16-9',
     stacks: [],
     workflow: createWorkflowForTemplate('open', 1200, 800, LIVE_CARDS.length),
-    cards: cloneCards(LIVE_CARDS),
+    cards: structuredClone(LIVE_CARDS),
     activeSessionId: recordings.at(-1)?.createdAt,
   };
 
@@ -250,19 +188,6 @@ async function seedProject(recordings: RecordingSession[] = []) {
     });
   }
   await persistSetActiveProjectId(PROJECT_ID);
-}
-
-async function renderAppReady() {
-  const { default: App } = await import('./App');
-  const view = render(<App />);
-  await waitFor(
-    () => {
-      const button = screen.getByRole('button', { name: 'Start sorting' }) as HTMLButtonElement;
-      if (button.disabled) throw new Error('start sorting still disabled');
-    },
-    { timeout: 5000 }
-  );
-  return view;
 }
 
 async function enterReplay() {
@@ -313,38 +238,14 @@ async function scrubReplay(fraction: number) {
 }
 
 describe('App replay read-only behavior', () => {
+  setupAppTests({ seed: false });
   beforeAll(() => {
-    class MockResizeObserver {
-      callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-
-      observe() {
-        this.callback(
-          [{ contentRect: { width: 1200, height: 800 } } as ResizeObserverEntry],
-          this as unknown as ResizeObserver
-        );
-      }
-
-      unobserve() {}
-
-      disconnect() {}
-    }
-
-    (globalThis as typeof globalThis & { ResizeObserver: typeof ResizeObserver }).ResizeObserver = MockResizeObserver as never;
     if (!HTMLCanvasElement.prototype.setPointerCapture) {
       HTMLCanvasElement.prototype.setPointerCapture = () => undefined;
     }
   });
 
-  beforeEach(async () => {
-    await persistDeleteAll();
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(new Blob(['image']), { status: 200 }));
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  beforeEach(() => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(
       () =>
         ({
@@ -357,10 +258,6 @@ describe('App replay read-only behavior', () => {
           stroke: () => undefined,
         }) as unknown as CanvasRenderingContext2D
     );
-  });
-
-  afterEach(() => {
-    cleanup();
   });
 
   it('keeps the persisted live Open board unchanged across playback, scrubbing, Stop, session changes, and reload', async () => {
@@ -423,21 +320,23 @@ describe('App replay read-only behavior', () => {
 
     const timeline = screen.getByRole('slider', { name: 'Replay timeline' });
     expect(timeline.getAttribute('aria-valuetext')).toBe('00:30.000');
+    fireEvent.keyDown(timeline, { key: 'Home' });
+    await waitFor(() => {
+      expect(displayedCardPosition('card-alpha')).toEqual({ x: 330, y: 90 });
+      expect(document.querySelector('.replayTimeLabel')?.textContent).toBe('00:00.000');
+    });
     fireEvent.keyDown(timeline, { key: 'End' });
     await waitFor(() => {
       expect(displayedCardPosition('card-alpha')).toEqual({ x: 530, y: 250 });
       expect(document.querySelector('.replayTimeLabel')?.textContent).toBe('00:30.000');
     });
     fireEvent.keyDown(timeline, { key: 'Home' });
-    await waitFor(() => {
-      expect(displayedCardPosition('card-alpha')).toEqual({ x: 330, y: 90 });
-      expect(document.querySelector('.replayTimeLabel')?.textContent).toBe('00:00.000');
-    });
 
     await userEvent.click(screen.getByRole('button', { name: 'Play recording' }));
     await screen.findByRole('button', { name: 'Pause' });
     await userEvent.click(screen.getByTitle(newerId));
-    await new Promise((resolve) => window.setTimeout(resolve, 30));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(screen.getByRole('button', { name: 'Play recording' })).toBeTruthy();
     await waitFor(() => {
       expect(displayedCardPosition('card-alpha')).toEqual({ x: 830, y: 250 });
       expect(screen.getByText('Newer start')).toBeTruthy();
@@ -473,7 +372,8 @@ describe('App replay read-only behavior', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Play recording' }));
     await screen.findByRole('button', { name: 'Pause' });
     await userEvent.click(screen.getByRole('button', { name: 'Go to start' }));
-    await new Promise((resolve) => window.setTimeout(resolve, 30));
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    expect(screen.getByRole('button', { name: 'Play recording' })).toBeTruthy();
 
     await waitFor(() => {
       expect(document.querySelector('.replayTimeLabel')?.textContent).toBe('00:00.000');
@@ -556,6 +456,8 @@ describe('App replay read-only behavior', () => {
         (widget) => widget.kind === 'source' && widget.stageId === presortStage?.id
       );
       expect(presortStage).toBeTruthy();
+      expect(source?.id).toBeTruthy();
+      expect(recording.cardsAtStart.map(c => c.id).sort()).toEqual(LIVE_CARDS.map(c => c.id).sort());
       expect(recording.activeStageIdAtStart).toBe(presortStage!.id);
       expect(recording.cardsAtStart.every((card) => card.widgetAssignments?.[presortStage!.id]?.widgetId === source?.id)).toBe(
         true

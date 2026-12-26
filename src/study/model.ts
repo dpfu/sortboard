@@ -32,14 +32,17 @@ export interface StudyRoundRecording {
 export function normalizeStudy(value: unknown): StudyDefinition | undefined {
   if (value == null) return undefined;
   const v = value as StudyDefinition;
-  if (v.version !== 1 || (v.taskLanguage !== undefined && v.taskLanguage !== 'de') || !v.id || !v.title || typeof v.introduction !== 'string' ||
+  if (v.version !== 1 || (v.taskLanguage !== undefined && v.taskLanguage !== 'de') ||
+      typeof v.id !== 'string' || !v.id.trim() || typeof v.title !== 'string' || !v.title.trim() ||
+      typeof v.introduction !== 'string' ||
       typeof v.reference !== 'string' || typeof v.credits !== 'string' ||
       !Array.isArray(v.scale) || v.scale.length < 3 || v.scale.length > 15 ||
       !Array.isArray(v.rounds) || v.rounds.length < 1 ||
+      v.rounds.some(r => !r || [r.id, r.title, r.prompt].some(x => typeof x !== 'string' || !x.trim())) ||
+      v.scale.some(s => !s || !Number.isFinite(s.value) || typeof s.label !== 'string' || !s.label.trim() ||
+        !Number.isSafeInteger(s.capacity) || s.capacity < 0) ||
       new Set(v.rounds.map(r => r.id)).size !== v.rounds.length ||
       new Set(v.scale.map(s => s.value)).size !== v.scale.length ||
-      v.rounds.some(r => !r.id || !r.title || !r.prompt || [r.id, r.title, r.prompt].some(x => typeof x !== 'string')) ||
-      v.scale.some(s => !Number.isFinite(s.value) || typeof s.label !== 'string' || !Number.isInteger(s.capacity) || s.capacity < 0) ||
       (v.anchors !== undefined && ['disagree', 'undecided', 'agree'].some(k => typeof v.anchors?.[k as keyof NonNullable<StudyDefinition['anchors']>] !== 'string')) ||
       (v.preSort !== undefined && (!Array.isArray(v.preSort.labels) || v.preSort.labels.length !== 2 || v.preSort.labels.some(s => typeof s !== 'string' || !s.trim()))) ||
       [v.discussionQuestions, v.comparisonQuestions].some(q => q !== undefined && (!Array.isArray(q) || q.some(s => typeof s !== 'string')))) {
@@ -58,7 +61,7 @@ export function normalizeStudyRound(value: unknown): StudyRoundRecording | undef
   if (value == null) return undefined;
   const v = value as StudyRoundRecording;
   if (!v.id || !v.title || !v.prompt || [v.id, v.title, v.prompt].some(x => typeof x !== 'string') ||
-      (v.completedAt !== undefined && !Number.isFinite(Date.parse(v.completedAt))) ||
+      (v.completedAt !== undefined && (typeof v.completedAt !== 'string' || !Number.isFinite(Date.parse(v.completedAt)))) ||
       (v.reflection !== undefined && typeof v.reflection !== 'string') ||
       (v.comparisonNotes !== undefined && typeof v.comparisonNotes !== 'string')) throw new Error('Invalid study round.');
   return { id: v.id, title: v.title, prompt: v.prompt, completedAt: v.completedAt, reflection: v.reflection, comparisonNotes: v.comparisonNotes,
@@ -98,10 +101,18 @@ export function sameStudyMaterial(a: CardData[], b: CardData[]) {
   });
 }
 
-export function studyMaterialIssue(cards: CardData[], rounds: Array<RecordingSession | undefined>) {
-  return rounds.some(r => r && !sameStudyMaterial(cards, r.cardsAtStart))
-    ? 'Study material differs between recordings or from the board. Review individual recordings in Workspace. Combined results are unavailable.'
-    : '';
+export function studyMaterialIssue(cards: CardData[], rounds: Array<RecordingSession | undefined>, study?: StudyDefinition) {
+  if (rounds.some(r => r && !sameStudyMaterial(cards, r.cardsAtStart))) {
+    return 'Study material differs between recordings or from the board. Review individual recordings in Workspace. Combined results are unavailable.';
+  }
+  if (study) {
+    for (const round of rounds) {
+      if (!round?.studyRound?.completedAt) continue;
+      const issue = placementIssue(studyDistribution(study, round), cards);
+      if (issue) return issue;
+    }
+  }
+  return '';
 }
 
 export function prepareStudyRound(study: StudyDefinition, cards: CardData[], width: number, height: number,
@@ -121,8 +132,6 @@ export function prepareStudyRound(study: StudyDefinition, cards: CardData[], wid
   const stage = workflow.stages.find(s => s.kind === 'qsort')!;
   stage.order = study.preSort ? 1 : 0;
   const widget = workflow.widgets.find(w => w.kind === 'qsort')!;
-  if (widget.kind !== 'qsort') throw new Error('Missing Q-Sort grid.');
-  widget.title = 'Q-Sort';
   const preSort = workflow.widgets.find(w => w.kind === 'pre-sort')!;
   if (study.preSort && preSort.kind === 'pre-sort') {
     preSort.zones = preSort.zones.map((zone, i) => ({ ...zone, label: study.preSort!.labels[i] })) as typeof preSort.zones;
@@ -152,20 +161,29 @@ export function studyDistribution(study: StudyDefinition, recording: RecordingSe
     .map(card => card.id) : [] }));
 }
 
+function placementIssue(columns: ReturnType<typeof studyDistribution>, cards: CardData[]) {
+  const assigned = new Set(columns.flatMap(column => column.cardIds));
+  if (cards.some(card => !assigned.has(card.id))) {
+    return 'A completed round is missing placements. Review its recording before exporting results.';
+  }
+  return columns.some(column => column.capacity !== column.cardIds.length)
+    ? 'A completed round violates its recorded column capacities. Review the individual recording in Workspace.' : '';
+}
+
 export function studyScores(study: StudyDefinition, recording: RecordingSession): Map<string, number> {
-  return new Map(studyDistribution(study, recording).flatMap(position => position.cardIds.map(id => [id, position.value] as const)));
+  const columns = studyDistribution(study, recording);
+  const issue = recording.studyRound?.completedAt && placementIssue(columns, recording.cardsAtStart);
+  if (issue) throw new Error(issue);
+  return new Map(columns.flatMap(position => position.cardIds.map(id => [id, position.value] as const)));
 }
 
 export function studyResultsCsv(study: StudyDefinition, recordings: RecordingSession[]) {
   const selected = studyRecordings(study, recordings.map(recording => ({ recording })));
   const completed = selected.map(r => r?.studyRound?.completedAt ? r : undefined);
-  const scores = completed.map(r => r ? studyScores(study, r) : new Map<string, number>());
   const cards = completed.find(Boolean)?.cardsAtStart || [];
   const issue = studyMaterialIssue(cards, completed);
   if (issue) throw new Error(issue);
-  if (completed.some((r, i) => r && cards.some(card => !scores[i].has(card.id)))) {
-    throw new Error('A completed round is missing placements. Review its recording before exporting results.');
-  }
+  const scores = completed.map(r => r ? studyScores(study, r) : new Map<string, number>());
   const quote = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   return [['image_id', 'image_number', ...study.rounds.map(r => r.title)],
     ...[...cards].sort((a, b) => a.meta.name.localeCompare(b.meta.name)).map(c =>

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { makeCard } from './testFixtures/card';
 import type {
   CardData,
   PreSortWidgetData,
   QSortWidgetData,
   SortWorkflowData,
-  SourceWidgetData,
 } from './types';
 import {
   WIDGET_ZONE_CONTENT,
@@ -16,30 +16,32 @@ import {
   assignCardToQSortZone,
   assignUnassignedCardsToWidgetZone,
   countCardsInWidgetZone,
-  getMinimumWidgetSize,
   getQSortBucketCardSlots,
   isStageComplete,
   seedStageAssignments,
   transitionPreSortToQSort,
+  validateWidgetDrop,
 } from './widgetSort';
 
-function makeCard(id: string): CardData {
-  return {
-    id,
-    kind: 'text',
-    createdAt: 1,
-    x: 0,
-    y: 0,
-    z: 1,
-    meta: {
-      name: id,
-      notes: '',
-      tags: [],
-      frontText: id,
-      color: 'slate',
-    },
-  };
-}
+const qsortWidget: QSortWidgetData = {
+  id: 'qsort-1', kind: 'qsort', stageId: 'stage-qsort', title: 'Q-Sort', createdAt: 3,
+  x: 120, y: 120, w: 920, h: 420, z: 10,
+  lanes: [{ id: 'plus-lane', label: '+' }, { id: 'minus-lane', label: '-' }],
+  buckets: [{ id: 'bucket-left', label: '-1', capacity: 1 }, { id: 'bucket-right', label: '+1', capacity: 1 }],
+};
+const presortWidget: PreSortWidgetData = {
+  id: 'presort-1', kind: 'pre-sort', stageId: 'stage-presort', title: 'Pre-Sort', createdAt: 2,
+  x: 480, y: 80, w: 520, h: 320, z: 11,
+  zones: [{ id: 'plus-zone', label: '+' }, { id: 'minus-zone', label: '-' }],
+};
+const qsortWorkflow: SortWorkflowData = {
+  templateId: 'qsort',
+  stages: [
+    { id: 'stage-presort', kind: 'presort', name: 'Pre-Sort', order: 0 },
+    { id: 'stage-qsort', kind: 'qsort', name: 'Q-Sort', order: 1 },
+  ],
+  widgets: [presortWidget, qsortWidget],
+};
 
 describe('widgetSort workflow helpers', () => {
   it('keeps fixed Q-Sort places when removing cards and fills holes without moving their neighbours', () => {
@@ -79,67 +81,6 @@ describe('widgetSort workflow helpers', () => {
   });
 
   it('transitions cards from pre-sort zones into separate q-sort lanes', () => {
-    const workflow: SortWorkflowData = {
-      templateId: 'qsort',
-      stages: [
-        { id: 'stage-presort', kind: 'presort', name: 'Pre-Sort', order: 0 },
-        { id: 'stage-qsort', kind: 'qsort', name: 'Q-Sort', order: 1 },
-      ],
-      widgets: [
-        {
-          id: 'source-1',
-          kind: 'source',
-          stageId: 'stage-presort',
-          title: 'Source',
-          createdAt: 1,
-          x: 40,
-          y: 420,
-          w: 360,
-          h: 220,
-          z: 10,
-          layout: 'stack',
-        } satisfies SourceWidgetData,
-        {
-          id: 'presort-1',
-          kind: 'pre-sort',
-          stageId: 'stage-presort',
-          title: 'Pre-Sort',
-          createdAt: 2,
-          x: 480,
-          y: 80,
-          w: 520,
-          h: 320,
-          z: 11,
-          zones: [
-            { id: 'plus-zone', label: '+' },
-            { id: 'minus-zone', label: '-' },
-          ],
-        } satisfies PreSortWidgetData,
-        {
-          id: 'qsort-1',
-          kind: 'qsort',
-          stageId: 'stage-qsort',
-          title: 'Q-Sort',
-          createdAt: 3,
-          x: 120,
-          y: 120,
-          w: 920,
-          h: 420,
-          z: 10,
-          lanes: [
-            { id: 'plus-lane', label: '+' },
-            { id: 'minus-lane', label: '-' },
-          ],
-          buckets: [
-            { id: 'bucket-left', label: '-1', capacity: 1 },
-            { id: 'bucket-right', label: '+1', capacity: 1 },
-          ],
-        } satisfies QSortWidgetData,
-      ],
-    };
-    const presortWidget = workflow.widgets.find((widget): widget is PreSortWidgetData => widget.kind === 'pre-sort')!;
-    const qsortWidget = workflow.widgets.find((widget): widget is QSortWidgetData => widget.kind === 'qsort')!;
-
     let cards = seedStageAssignments(
       [makeCard('card-a'), makeCard('card-b')],
       'stage-presort',
@@ -166,64 +107,21 @@ describe('widgetSort workflow helpers', () => {
       zoneId: 'minus-lane',
       order: 0,
     });
+    const target = { widgetId: qsortWidget.id, widgetKind: 'qsort', zoneKind: 'lane', zoneId: 'minus-lane' } as const;
+    expect(validateWidgetDrop(qsortWorkflow, 'stage-qsort', target, transitioned[0], transitioned).accepted).toBe(false);
+    const ranked = assignCardToQSortZone(transitioned, 'stage-qsort', qsortWidget, 'bucket-left', 'card-a');
+    expect(validateWidgetDrop(qsortWorkflow, 'stage-qsort', target, ranked[0], ranked).accepted).toBe(false);
+    expect(validateWidgetDrop(qsortWorkflow, 'stage-qsort', { ...target, zoneId: 'plus-lane' }, ranked[0], ranked).accepted).toBe(true);
   });
 
   it('seeds only cards missing stage assignments into a source zone', () => {
-    const seeded = assignUnassignedCardsToWidgetZone(
-      [
-        {
-          ...makeCard('card-a'),
-          widgetAssignments: {
-            'stage-1': { widgetId: 'source-1', zoneId: WIDGET_ZONE_CONTENT, order: 0 },
-          },
-        },
-        makeCard('card-b'),
-      ],
-      'stage-1',
-      'source-1',
-      WIDGET_ZONE_CONTENT
-    );
-
-    expect(seeded[0].widgetAssignments?.['stage-1']).toEqual({
-      widgetId: 'source-1',
-      zoneId: WIDGET_ZONE_CONTENT,
-      order: 0,
-    });
-    expect(seeded[1].widgetAssignments?.['stage-1']).toEqual({
-      widgetId: 'source-1',
-      zoneId: WIDGET_ZONE_CONTENT,
-      order: 1,
-    });
+    const [existing] = seedStageAssignments([makeCard('card-a')], 'stage-1', 'category');
+    const seeded = assignUnassignedCardsToWidgetZone([existing, makeCard('card-b')], 'stage-1', 'source-1');
+    expect(seeded[0]).toBe(existing);
+    expect(seeded[1].widgetAssignments?.['stage-1']).toEqual({ widgetId: 'source-1', zoneId: WIDGET_ZONE_CONTENT, order: 0 });
   });
 
   it('treats q-sort stages as incomplete until lanes are empty and capacities are respected', () => {
-    const qsortWorkflow: SortWorkflowData = {
-      templateId: 'qsort',
-      stages: [{ id: 'stage-qsort', kind: 'qsort', name: 'Q-Sort', order: 0 }],
-      widgets: [
-        {
-          id: 'qsort-1',
-          kind: 'qsort',
-          stageId: 'stage-qsort',
-          title: 'Q-Sort',
-          createdAt: 1,
-          x: 120,
-          y: 120,
-          w: 920,
-          h: 420,
-          z: 10,
-          lanes: [
-            { id: 'plus-lane', label: '+' },
-            { id: 'minus-lane', label: '-' },
-          ],
-          buckets: [
-            { id: 'bucket-left', label: '-1', capacity: 1 },
-            { id: 'bucket-right', label: '+1', capacity: 1 },
-          ],
-        } satisfies QSortWidgetData,
-      ],
-    };
-
     let cards: CardData[] = [
       {
         ...makeCard('card-a'),
@@ -247,18 +145,26 @@ describe('widgetSort workflow helpers', () => {
     expect(countCardsInWidgetZone(cards, 'stage-qsort', 'qsort-1', 'plus-lane')).toBe(0);
     expect(countCardsInWidgetZone(cards, 'stage-qsort', 'qsort-1', 'minus-lane')).toBe(0);
     expect(isStageComplete(qsortWorkflow, 'stage-qsort', cards)).toBe(true);
+    expect(isStageComplete(qsortWorkflow, 'stage-qsort', [...cards, makeCard('missing')])).toBe(false);
 
     const overflowed = assignCardsToWidgetZone(cards, 'stage-qsort', 'qsort-1', 'bucket-left', ['card-b']);
     expect(isStageComplete(qsortWorkflow, 'stage-qsort', overflowed)).toBe(false);
   });
 
-  it('uses a stronger minimum size for q-sort widgets than the generic widget clamp', () => {
-    const workflow = createWorkflowForTemplate('qsort', 1200, 800, 15);
-    const qsortStageId = workflow.stages.find((stage) => stage.kind === 'qsort')!.id;
-    const qsortWidget = getQSortWidget(workflow, qsortStageId)!;
-    const minSize = getMinimumWidgetSize(qsortWidget);
-
-    expect(minSize.minW).toBeGreaterThan(220);
-    expect(minSize.minH).toBeGreaterThan(180);
+  it('requires every current placement to satisfy category rules', () => {
+    const workflow = createWorkflowForTemplate('closed', 1200, 800, 2);
+    const category = workflow.widgets.find(widget => widget.kind === 'category')!;
+    const stage = category.stageId;
+    const cards = seedStageAssignments(['a', 'b'].map(makeCard), stage, category.id);
+    expect(isStageComplete(workflow, stage, cards)).toBe(true);
+    category.capacityMode = 'limited';
+    category.capacity = 1;
+    expect(isStageComplete(workflow, stage, cards)).toBe(false);
+    category.capacity = 2;
+    category.allowedTags = ['red'];
+    expect(isStageComplete(workflow, stage, cards)).toBe(false);
+    cards.forEach(card => { card.meta.tags = ['Red']; });
+    expect(isStageComplete(workflow, stage, cards)).toBe(true);
+    expect(isStageComplete(workflow, stage, [...cards, makeCard('unplaced')])).toBe(false);
   });
 });

@@ -1,10 +1,6 @@
 import * as React from 'react';
 import type { RecordingSegment, RecordingSession } from './types';
 
-function clamp01(x: number) {
-  return Math.max(0, Math.min(1, x));
-}
-
 export function formatTimeMs(tMs: number) {
   const t = Math.max(0, Math.round(tMs));
   const ms = t % 1000;
@@ -129,7 +125,6 @@ export function ReplayTimeline({ recordingSession, durationMs, timeMs, clusterMa
   const drawRef = React.useRef(draw);
   drawRef.current = draw;
 
-  // Redraw on resize.
   React.useEffect(() => {
     const el = canvasRef.current;
     if (!el) return;
@@ -145,7 +140,7 @@ export function ReplayTimeline({ recordingSession, durationMs, timeMs, clusterMa
       const r = el.getBoundingClientRect();
       const x = clientX - r.left;
       // Make the exact start and result reachable without subpixel precision.
-      const u = x <= 4 ? 0 : x >= r.width - 4 ? 1 : clamp01(x / Math.max(1, r.width));
+      const u = x <= 4 ? 0 : x >= r.width - 4 ? 1 : x / r.width;
       onTimeChange(Math.round(u * durationMs));
     },
     [durationMs, onTimeChange]

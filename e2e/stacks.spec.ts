@@ -1,39 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { cardFromTop, dragLocatorBy, dragMouseFromTo, openFreshApp } from './helpers/app';
-
-async function persistedStackState(page: Parameters<typeof openFreshApp>[0]) {
-  return page.evaluate(async () => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('sortboard-mvp');
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => resolve(request.result);
-    });
-    return new Promise<{ enabled: boolean | undefined; count: number }>((resolve, reject) => {
-      const tx = db.transaction(['meta', 'boards'], 'readonly');
-      const metaRequest = tx.objectStore('meta').get('activeProjectId');
-      metaRequest.onerror = () => reject(metaRequest.error);
-      metaRequest.onsuccess = () => {
-        const projectId = (metaRequest.result as { value?: string } | undefined)?.value;
-        if (!projectId) {
-          reject(new Error('Missing active project'));
-          return;
-        }
-        const boardRequest = tx.objectStore('boards').get(projectId);
-        boardRequest.onerror = () => reject(boardRequest.error);
-        boardRequest.onsuccess = () => {
-          const board = boardRequest.result as
-            | { sortConfig?: { stacksEnabled?: boolean }; stacks?: unknown[] }
-            | undefined;
-          resolve({
-            enabled: board?.sortConfig?.stacksEnabled,
-            count: board?.stacks?.length ?? 0,
-          });
-        };
-      };
-      tx.oncomplete = () => db.close();
-    });
-  });
-}
+import { activeBoard, cardFromTop, dragLocatorBy, dragMouseFromTo, openFreshApp, testIdOf } from './helpers/app';
 
 test('can disable stacking for an Open sort', async ({ page }) => {
   await openFreshApp(page);
@@ -44,8 +10,8 @@ test('can disable stacking for an Open sort', async ({ page }) => {
   await expect(stackSwitch).not.toBeChecked();
   await expect(page.getByText(/Turning this off separates existing stacks/)).toBeVisible();
 
-  const moving = await cardFromTop(page, 0);
-  const target = await cardFromTop(page, 8);
+  const moving = page.getByTestId(await testIdOf(await cardFromTop(page)));
+  const target = page.getByTestId(await testIdOf(await cardFromTop(page, 8)));
   const movingBox = await moving.boundingBox();
   const targetBox = await target.boundingBox();
   if (!movingBox || !targetBox) throw new Error('Could not resolve cards for drag');
@@ -56,7 +22,11 @@ test('can disable stacking for an Open sort', async ({ page }) => {
   );
 
   await expect(page.getByRole('button', { name: /Stack with/ })).toHaveCount(0);
-  await expect.poll(() => persistedStackState(page)).toEqual({ enabled: false, count: 0 });
+  await expect.poll(async () => {
+    const box = await moving.boundingBox();
+    return box ? Math.hypot(box.x - targetBox.x, box.y - targetBox.y) : Infinity;
+  }).toBeLessThan(3);
+  await expect.poll(() => activeBoard(page)).toMatchObject({ sortConfig: { stacksEnabled: false }, stacks: [] });
 });
 
 test('creates a stack, adds another card, and moves it in sort mode', async ({ page }) => {

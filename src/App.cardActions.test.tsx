@@ -1,49 +1,10 @@
 /** @vitest-environment jsdom */
-import 'fake-indexeddb/auto';
-import { seedTestProject } from './testFixtures/project';
-import * as React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { setupAppTests, renderAppReady, getActiveBoard } from './testFixtures/app';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
-vi.mock('framer-motion', () => {
-  return {
-    motion: {
-      div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) =>
-        React.createElement('div', { ...props, ref })
-      ),
-    },
-    useMotionValue: () => ({ set: () => undefined }),
-    useSpring: (value: unknown) => value,
-    useReducedMotion: () => false,
-    useDragControls: () => ({ start: () => undefined }),
-  };
-});
-
-async function renderAppReady() {
-  const { default: App } = await import('./App');
-  const view = render(<App />);
-  await waitFor(() => {
-    const button = screen.getByRole('button', { name: 'Start sorting' }) as HTMLButtonElement;
-    if (button.disabled) {
-      throw new Error('start sorting still disabled');
-    }
-  }, { timeout: 5000 });
-  return view;
-}
-
-async function getActiveBoard() {
-  const persist = await import('./persist');
-  const activeProjectId = await persist.persistGetActiveProjectId();
-  if (!activeProjectId) {
-    throw new Error('missing active project id');
-  }
-  const board = await persist.persistGetBoard(activeProjectId);
-  if (!board) {
-    throw new Error('missing active board');
-  }
-  return board;
-}
+vi.mock('framer-motion');
 
 async function createStackFromFirstTwoCards(container: HTMLElement) {
   const cards = Array.from(container.querySelectorAll('.card')) as HTMLElement[];
@@ -61,51 +22,7 @@ async function createStackFromFirstTwoCards(container: HTMLElement) {
 }
 
 describe('App setup card actions', () => {
-  beforeAll(() => {
-    class MockResizeObserver {
-      callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-
-      observe() {
-        this.callback(
-          [{ contentRect: { width: 1200, height: 800 } } as ResizeObserverEntry],
-          this as unknown as ResizeObserver
-        );
-      }
-
-      unobserve() {}
-
-      disconnect() {}
-    }
-
-    (globalThis as any).ResizeObserver = MockResizeObserver;
-    if (!URL.createObjectURL) {
-      (URL as any).createObjectURL = vi.fn(() => `blob:test-${Math.random()}`);
-    }
-    if (!URL.revokeObjectURL) {
-      (URL as any).revokeObjectURL = vi.fn();
-    }
-  });
-
-  beforeEach(async () => {
-    const persist = await import('./persist');
-    await persist.persistDeleteAll();
-    await seedTestProject();
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      const blob = new Blob(['cat'], { type: 'image/png' });
-      return new Response(blob, { status: 200 });
-    });
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  });
-
-  afterEach(() => {
-    cleanup();
-  });
+  setupAppTests();
 
   it('removes global Shuffle and Clear actions from the cards panel', async () => {
     await renderAppReady();
@@ -149,6 +66,7 @@ describe('App setup card actions', () => {
     await waitFor(async () => {
       const restored = await getActiveBoard();
       expect(restored.stacks || []).toHaveLength(0);
+      expect(restored.cards.map(c => c.id).sort()).toEqual([...beforePos.keys()].sort());
       expect(restored.cards.every((card) => !card.stackId)).toBe(true);
       expect(
         restored.cards.every((card) => `${card.x},${card.y}` === beforePos.get(card.id))
@@ -163,6 +81,7 @@ describe('App setup card actions', () => {
     expect(stackSwitch.checked).toBe(true);
     expect(screen.getByText(/Drop cards together to group them/)).toBeTruthy();
     await createStackFromFirstTwoCards(container);
+    const ids = (await getActiveBoard()).cards.map(c => c.id).sort();
     expect(screen.getByRole('button', { name: 'Stack with 2 cards' })).toBeTruthy();
 
     await userEvent.click(stackSwitch);
@@ -171,6 +90,7 @@ describe('App setup card actions', () => {
       const board = await getActiveBoard();
       expect(board.sortConfig.stacksEnabled).toBe(false);
       expect(board.stacks).toHaveLength(0);
+      expect(board.cards.map(c => c.id).sort()).toEqual(ids);
       expect(board.cards.every((card) => !card.stackId && card.stackOrder == null)).toBe(true);
     });
     expect(stackSwitch.checked).toBe(false);
@@ -246,6 +166,30 @@ describe('App setup card actions', () => {
     });
   });
 
+  it('discards a cancelled stack preview and undoes a committed move from its original position', async () => {
+    const { container } = await renderAppReady();
+    await createStackFromFirstTwoCards(container);
+    const positions = async () => (await getActiveBoard()).cards.filter(c => c.stackId).map(c => [c.id, c.x, c.y, c.z]);
+    const before = await positions();
+    const badge = screen.getByRole('button', { name: 'Stack with 2 cards' });
+    const from = { pointerId: 7, button: 0, clientX: 120, clientY: 120 };
+    const to = { ...from, clientX: 220, clientY: 200 };
+    const original = badge.parentElement!.style.left;
+    fireEvent.pointerDown(badge, from);
+    fireEvent.pointerMove(badge, to);
+    expect(badge.parentElement!.style.left).not.toBe(original);
+    fireEvent.pointerCancel(badge, to);
+    expect(badge.parentElement!.style.left).toBe(original);
+    expect(await positions()).toEqual(before);
+
+    fireEvent.pointerDown(badge, from);
+    fireEvent.pointerMove(badge, to);
+    fireEvent.pointerUp(badge, to);
+    await waitFor(async () => expect((await positions())[0][1]).toBe(Number(before[0][1]) + 100));
+    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await waitFor(async () => expect(await positions()).toEqual(before));
+  });
+
   it('moves a stack via badge drag in sort mode and records group members', async () => {
     const { container } = await renderAppReady();
     await createStackFromFirstTwoCards(container);
@@ -270,7 +214,6 @@ describe('App setup card actions', () => {
     await waitFor(async () => {
       const sessions = await persist.persistListSessions(projectId!);
       const firstSegment = sessions[0]?.recording.segments[0];
-      expect(firstSegment?.type).toBe('drag');
       if (!firstSegment || firstSegment.type !== 'drag') {
         throw new Error('expected drag segment');
       }

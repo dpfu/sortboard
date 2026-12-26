@@ -5,8 +5,6 @@ import {
   type CardData,
   type CardMetadataV1,
   type CategoryWidgetData,
-  type PreSortWidgetData,
-  type QSortWidgetData,
   type StackData,
   type StackSortKey,
   type TextCardColorKey,
@@ -64,21 +62,9 @@ export type DetailsPanelContext =
     }
   | {
       kind: 'pre-sort-widget';
-      widget: PreSortWidgetData;
-      counts: [number, number];
-      onUpdateTitle: (title: string) => void;
-      onUpdateZoneLabel: (zoneId: string, label: string) => void;
     }
   | {
       kind: 'qsort-widget';
-      widget: QSortWidgetData;
-      laneCounts: number[];
-      bucketCounts: number[];
-      onUpdateTitle: (title: string) => void;
-      onUpdateLaneLabel: (laneId: string, label: string) => void;
-      onUpdateBucketLabel: (bucketId: string, label: string) => void;
-      onUpdateBucketCapacity: (bucketId: string, capacity: number) => void;
-      onGenerateNormalDistribution?: () => void;
     }
   | {
       kind: 'card';
@@ -156,7 +142,9 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
     const panel = panelRef.current;
     const focusableSelector =
       'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-    const focusTimer = window.requestAnimationFrame(() => { if (isDrawer) closeButtonRef.current?.focus(); });
+    const focusTimer = window.requestAnimationFrame(() => {
+      if (isDrawer && !panel?.contains(document.activeElement)) closeButtonRef.current?.focus();
+    });
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!panel?.contains(document.activeElement)) return;
       if (event.key === 'Escape') {
@@ -185,15 +173,18 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
     };
   }, [isDrawer, floating]);
 
-  React.useEffect(() => {
-    if (context.kind !== 'multi' && context.kind !== 'card') {
-      setTargetStackId('');
-      return;
-    }
-    const options = context.kind === 'multi' ? context.stackOptions : context.stackOptions || [];
-    if (options.some((option) => option.id === targetStackId)) return;
-    setTargetStackId(options[0]?.id || '');
-  }, [context, targetStackId]);
+  const stackTarget = addableStacks.some(option => option.id === targetStackId) ? targetStackId : addableStacks[0]?.id;
+  const addToStack = (context.kind === 'multi' || context.kind === 'card') && stackTarget && context.onAddToStack ? (
+    <div className="detailsPanel__field">
+      <label htmlFor={context.kind + '-add-stack'}>Add to stack</label>
+      <div className="detailsPanel__inlineRow">
+        <select id={context.kind + '-add-stack'} value={stackTarget} onChange={event => setTargetStackId(event.currentTarget.value)}>
+          {addableStacks.map(option => <option key={option.id} value={option.id}>{option.name} ({option.count})</option>)}
+        </select>
+        <button className="btn btn--ghost btn--tiny" type="button" onClick={() => context.onAddToStack?.(stackTarget)}>Add</button>
+      </div>
+    </div>
+  ) : null;
 
   const title =
     context.kind === 'stack'
@@ -257,32 +248,7 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
                 </div>
               </div>
 
-              {context.stackOptions.length > 0 && context.onAddToStack ? (
-                <div className="detailsPanel__field">
-                  <label htmlFor="multi-add-stack">Add to stack</label>
-                  <div className="detailsPanel__inlineRow">
-                    <select
-                      id="multi-add-stack"
-                      value={targetStackId}
-                      onChange={(event) => setTargetStackId(event.currentTarget.value)}
-                    >
-                      {context.stackOptions.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.name} ({option.count})
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      className="btn btn--ghost btn--tiny"
-                      type="button"
-                      disabled={!targetStackId}
-                      onClick={() => targetStackId && context.onAddToStack?.(targetStackId)}
-                    >
-                      Add
-                    </button>
-                  </div>
-                </div>
-              ) : null}
+              {addToStack}
             </div>
           ) : null}
 
@@ -303,10 +269,16 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
           <div className="detailsPanel__section">
             <div className="detailsPanel__field">
               <label htmlFor="stack-name">Name</label>
-              <input
-                id="stack-name"
-                value={context.stack.name}
-                onChange={(event) => context.onUpdateName(event.currentTarget.value)}
+              <input id="stack-name" key={context.stack.id + ':' + context.stack.name} defaultValue={context.stack.name}
+                onBlur={event => {
+                  const input = event.currentTarget;
+                  input.value = input.value.trim() || context.stack.name;
+                  if (input.value !== context.stack.name) context.onUpdateName(input.value);
+                }}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') event.currentTarget.blur();
+                  if (event.key === 'Escape') event.currentTarget.value = context.stack.name;
+                }}
               />
             </div>
 
@@ -428,102 +400,6 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
       ) : null}
 
       {(context.kind === 'pre-sort-widget' || context.kind === 'qsort-widget') && onEditQSortDesign ? <div className="detailsPanel__section"><button className="btn btn--ghost" onClick={onEditQSortDesign}>Edit Q-Sort design</button></div> : null}
-      {context.kind === 'pre-sort-widget' && !onEditQSortDesign ? (
-        <>
-          <div className="detailsPanel__section">
-            <div className="detailsPanel__field">
-              <label htmlFor="presort-widget-name">Name</label>
-              <input
-                id="presort-widget-name"
-                value={context.widget.title}
-                onChange={(event) => context.onUpdateTitle(event.currentTarget.value)}
-              />
-            </div>
-
-            {context.widget.zones.map((zone, index) => (
-              <div className="detailsPanel__field" key={zone.id}>
-                <label htmlFor={`presort-zone-${zone.id}`}>Pre-sort choice {index + 1}</label>
-                <input
-                  id={`presort-zone-${zone.id}`}
-                  value={zone.label}
-                  onChange={(event) => context.onUpdateZoneLabel(zone.id, event.currentTarget.value)}
-                />
-              </div>
-            ))}
-
-            <div className="detailsPanel__kv">
-              <span>{context.widget.zones[0]?.label || 'Zone 1'}</span>
-              <span className="mono">{context.counts[0] ?? 0}</span>
-            </div>
-            <div className="detailsPanel__kv">
-              <span>{context.widget.zones[1]?.label || 'Zone 2'}</span>
-              <span className="mono">{context.counts[1] ?? 0}</span>
-            </div>
-          </div>
-        </>
-      ) : null}
-
-      {context.kind === 'qsort-widget' && !onEditQSortDesign ? (
-        <>
-          <div className="detailsPanel__section">
-            <div className="detailsPanel__field">
-              <label htmlFor="qsort-widget-name">Name</label>
-              <input
-                id="qsort-widget-name"
-                value={context.widget.title}
-                onChange={(event) => context.onUpdateTitle(event.currentTarget.value)}
-              />
-            </div>
-
-            {context.widget.lanes.map((lane, index) => (
-              <div className="detailsPanel__field" key={lane.id}>
-                <label htmlFor={`qsort-lane-${lane.id}`}>Pre-sort group {index + 1}</label>
-                <input
-                  id={`qsort-lane-${lane.id}`}
-                  value={lane.label}
-                  onChange={(event) => context.onUpdateLaneLabel(lane.id, event.currentTarget.value)}
-                />
-              </div>
-            ))}
-
-            {context.widget.buckets.map((bucket, index) => (
-              <div className="detailsPanel__field" key={bucket.id} role="group" aria-labelledby={`qsort-position-${bucket.id}`}>
-                <div className="detailsPanel__fieldTitle" id={`qsort-position-${bucket.id}`}>Scale position {index + 1}</div>
-                <div className="detailsPanel__fieldPair">
-                  <label>
-                    <span>Label</span>
-                    <input
-                      aria-label={`Label for scale position ${index + 1}`}
-                      value={bucket.label}
-                      onChange={(event) => context.onUpdateBucketLabel(bucket.id, event.currentTarget.value)}
-                    />
-                  </label>
-                  <label>
-                    <span>Capacity</span>
-                    <input
-                      aria-label={`Capacity for scale position ${index + 1} (${bucket.label})`}
-                      type="number"
-                      min={0}
-                      value={bucket.capacity}
-                      onChange={(event) => context.onUpdateBucketCapacity(bucket.id, Number(event.currentTarget.value) || 0)}
-                    />
-                  </label>
-                </div>
-                <div className="hint">{`${context.bucketCounts[index] ?? 0} / ${bucket.capacity} placed`}</div>
-              </div>
-            ))}
-          </div>
-
-          {context.onGenerateNormalDistribution ? (
-            <div className="detailsPanel__actions">
-              <button className="btn btn--ghost btn--tiny" type="button" onClick={context.onGenerateNormalDistribution}>
-                Regenerate distribution
-              </button>
-              <div className="hint">Replaces the current capacities to fit all cards.</div>
-            </div>
-          ) : null}
-        </>
-      ) : null}
 
       {context.kind === 'card' ? (
         <>
@@ -660,32 +536,7 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
                 <span>{context.stack ? `${context.stack.name} (${context.stack.count})` : 'Not in a stack'}</span>
               </div>
             )}
-            {context.onAddToStack && addableStacks.length > 0 ? (
-              <div className="detailsPanel__field">
-                <label htmlFor="card-add-stack">Add to stack</label>
-                <div className="detailsPanel__inlineRow">
-                  <select
-                    id="card-add-stack"
-                    value={targetStackId}
-                    onChange={(event) => setTargetStackId(event.currentTarget.value)}
-                  >
-                    {addableStacks.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.name} ({option.count})
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    className="btn btn--ghost btn--tiny"
-                    type="button"
-                    disabled={!targetStackId}
-                    onClick={() => targetStackId && context.onAddToStack?.(targetStackId)}
-                  >
-                    Add
-                  </button>
-                </div>
-              </div>
-            ) : null}
+            {addToStack}
           </div>
 
           <div className="detailsPanel__actions">

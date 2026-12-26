@@ -1,9 +1,12 @@
 import { measureStudyText, useStudyPreviewLayout } from './study/layout';
 import { useReplayScene } from './useReplayScene';
 import { countLabel, sortSetupIssue } from './sortSetup';
-import { fallbackCardNameForKind, toPersistedCards, toPersistedStacks, toPersistedWorkflow, sanitizeRecording, resolveRuntimeWorkflowState } from './boardSnapshot';
+import { toPersistedCards, toPersistedStacks, toPersistedWorkflow, sanitizeRecording, resolveRuntimeWorkflowState } from './boardSnapshot';
 import { bootstrapProjectsOnce } from './projectBootstrap';
-import { stagePendingCardMetaEdit, readPendingCardMetaEdit, clearPendingCardMetaEdit } from './cardEditJournal';
+import {
+  stagePendingCardMetaEdit, readPendingCardMetaEdit, clearPendingCardMetaEdit,
+  stageTextAddition, recoverTextAdditions, clearTextAdditions,
+} from './cardEditJournal';
 import { HandoffDialog, type HandoffAction, type Handoff } from './study/Handoff';
 import { persistHandoff } from './persist';
 import { journalRecording, recoverRecording, clearRecordingJournal } from './recordingJournal';
@@ -71,8 +74,8 @@ import {
 } from './cardLayout';
 import { readImageAspectRatioFromBlob, readVideoMetadataFromBlob } from './media';
 import {
+  fallbackCardNameForKind,
   createCardMetadata,
-  persistDeleteAsset,
   normalizeCardMetadata,
   persistClearSetupUndo,
   persistDeleteSession,
@@ -85,7 +88,6 @@ import {
   persistImportProjectZip,
   persistListProjects,
   persistListSessions,
-  persistPutAsset,
   persistPutBoard,
   persistPutSetupUndo,
   persistPutProject,
@@ -103,7 +105,6 @@ import { buildReplayIndex, replayCardsAt, replayStageIdAt, type ReplayIndex } fr
 import { ReplayTimeline, formatTimeMs } from './ReplayTimeline';
 import {
   addClosedCategoryWidget,
-  buildNormalDistributionBuckets,
   createWorkflowForTemplate,
   getClosedCategoryWidgets,
   getDefaultActiveStageId,
@@ -112,7 +113,6 @@ import {
   getSeedSourceWidget,
   getSourceWidget,
   getTemplateLabel,
-  patchWorkflowWidget,
   removeWidgetFromWorkflow,
   WIDGET_ZONE_CONTENT,
 } from './workflow';
@@ -123,7 +123,6 @@ import {
   type CardBounds as WidgetCardBounds,
   clampWidgetRect,
   countCardsInWidgetZone,
-  getMinimumWidgetSize,
   isStageComplete,
   moveAssignedCardsToWidgetZone,
   seedStageAssignments,
@@ -151,7 +150,6 @@ import {
   getStackCount,
   getTopCardForStack,
   removeCardsFromStack,
-  shuffleStack,
   sortStack,
   splitStack,
 } from './stacks';
@@ -165,6 +163,16 @@ const DEFAULT_CARD_LAYOUT_MODE: CardLayoutMode = 'as-is';
 const DEFAULT_STACK_SORT_KEY: StackSortKey = 'name';
 const STACK_SPLIT_OFFSET_PX = 32;
 const SETUP_DETAILS_DRAWER_MEDIA_QUERY = '(max-width: 1120px)';
+
+function blankBoard(id: string, updatedAt: number): PersistedBoardV1 {
+  return {
+    version: 2, id, updatedAt, sortConfig: DEFAULT_SORT_CONFIG,
+    cardW: DEFAULT_CARD_W, cardH: fixedCardHeightFromWidth(DEFAULT_CARD_W),
+    cardLayoutMode: DEFAULT_CARD_LAYOUT_MODE, stacks: [], cards: [],
+    workflow: createWorkflowForTemplate('open', 1200, 800, 0),
+  };
+}
+
 type SessionItem = { id: string; updatedAt: number; recording: RecordingSession };
 type ReplayViewState = {
   recording: RecordingSession;
@@ -182,21 +190,7 @@ type StackDragState = {
   leaderId: string;
   leaderStart: { x: number; y: number };
   pointerStart: { x: number; y: number };
-  memberIds: string[];
   startById: Map<string, { x: number; y: number }>;
-};
-
-type WidgetDragState = {
-  widgetId: string;
-  pointerStart: { x: number; y: number };
-  rectStart: { x: number; y: number; w: number; h: number };
-};
-
-type WidgetResizeState = {
-  widgetId: string;
-  edge: ResizeEdge;
-  pointerStart: { x: number; y: number };
-  rectStart: { x: number; y: number; w: number; h: number };
 };
 
 type WidgetDropIndicator = {
@@ -239,60 +233,11 @@ function resizeDeltaForEdge(edge: ResizeEdge, dx: number, dy: number) {
       return (dx + dy) / 2;
     case 'sw':
       return (-dx + dy) / 2;
-    default:
-      return dx;
-  }
-}
-
-function resizeRectForEdge(
-  rect: { x: number; y: number; w: number; h: number },
-  edge: ResizeEdge,
-  dx: number,
-  dy: number
-) {
-  switch (edge) {
-    case 'n':
-      return { x: rect.x, y: rect.y + dy, w: rect.w, h: rect.h - dy };
-    case 's':
-      return { x: rect.x, y: rect.y, w: rect.w, h: rect.h + dy };
-    case 'e':
-      return { x: rect.x, y: rect.y, w: rect.w + dx, h: rect.h };
-    case 'w':
-      return { x: rect.x + dx, y: rect.y, w: rect.w - dx, h: rect.h };
-    case 'ne':
-      return { x: rect.x, y: rect.y + dy, w: rect.w + dx, h: rect.h - dy };
-    case 'nw':
-      return { x: rect.x + dx, y: rect.y + dy, w: rect.w - dx, h: rect.h - dy };
-    case 'se':
-      return { x: rect.x, y: rect.y, w: rect.w + dx, h: rect.h + dy };
-    case 'sw':
-      return { x: rect.x + dx, y: rect.y, w: rect.w - dx, h: rect.h + dy };
-    default:
-      return rect;
   }
 }
 
 function cursorForResizeEdge(edge: ResizeEdge) {
-  switch (edge) {
-    case 'n':
-      return 'n-resize';
-    case 's':
-      return 's-resize';
-    case 'e':
-      return 'e-resize';
-    case 'w':
-      return 'w-resize';
-    case 'ne':
-      return 'ne-resize';
-    case 'nw':
-      return 'nw-resize';
-    case 'se':
-      return 'se-resize';
-    case 'sw':
-      return 'sw-resize';
-    default:
-      return 'nwse-resize';
-  }
+  return `${edge}-resize`;
 }
 
 function fileNameWithoutExtension(name: string) {
@@ -411,10 +356,6 @@ function sanitizeFileName(name: string) {
   return base.replace(/[^a-z0-9-_ ]/gi, '_').replace(/\s+/g, '-').toLowerCase();
 }
 
-async function readAspectRatioFromBlob(blob: Blob): Promise<number | undefined> {
-  return readImageAspectRatioFromBlob(blob);
-}
-
 function clampCardWidth(width: number) {
   return clamp(Math.round(width), CARD_W_MIN, CARD_W_MAX);
 }
@@ -444,6 +385,8 @@ export default function App() {
   const [unsavedId, setUnsavedId] = React.useState<string | null>(null);
   const [projectStatus, setProjectStatus] = React.useState<string>('');
   const [isProjectBusy, setIsProjectBusy] = React.useState(false);
+  const busyRef = React.useRef(false);
+  busyRef.current = isProjectBusy;
   const [isFirstVisit, setIsFirstVisit] = React.useState(false);
   const [projectBootstrapped, setProjectBootstrapped] = React.useState(false);
   const [showControls, setShowControls] = React.useState(false);
@@ -512,17 +455,10 @@ export default function App() {
     setIsProjectHydrated(false);
     setActiveProjectId(projectId);
   }, []);
-  React.useEffect(() => {
-    activeProjectIdRef.current = activeProjectId;
-  }, [activeProjectId]);
   const selectedCardIdsRef = React.useRef<string[]>(selectedCardIds);
   React.useEffect(() => {
     selectedCardIdsRef.current = selectedCardIds;
   }, [selectedCardIds]);
-  const selectedStackIdRef = React.useRef<string | null>(selectedStackId);
-  React.useEffect(() => {
-    selectedStackIdRef.current = selectedStackId;
-  }, [selectedStackId]);
   const activeStageIdRef = React.useRef<string | null>(activeStageId);
   React.useEffect(() => {
     activeStageIdRef.current = activeStageId;
@@ -533,16 +469,13 @@ export default function App() {
   React.useEffect(() => {
     isResizingCardRef.current = isResizingCard;
   }, [isResizingCard]);
-  React.useEffect(() => {
-    if (mode !== 'setup') {
-      setSelectedCardIds([]);
-      setSelectedStackId(null);
-      setSelectedWidgetId(null);
-      setIsDetailsDrawerOpen(false);
-      setupGroupDragRef.current = null;
-      stackDragRef.current = null;
-    }
-  }, [mode]);
+  const handleClearSelection = React.useCallback(() => {
+    setSelectedCardIds([]);
+    setSelectedStackId(null);
+    setSelectedWidgetId(null);
+    setIsDetailsDrawerOpen(false);
+  }, []);
+
   React.useEffect(() => {
     if (selectedCardCount === 0 && !selectedStackId && !selectedWidgetId) {
       setIsDetailsDrawerOpen(false);
@@ -581,13 +514,13 @@ export default function App() {
   }, [selectedWidgetId, workflow.widgets]);
 
   const assetGcTimerRef = React.useRef<number | null>(null);
-  const runSafePersistence = React.useCallback(async (label: string, task: () => Promise<void>) => {
+  const runSafePersistence = React.useCallback(async (label: string, task: () => Promise<void>, isCurrent: () => boolean = () => true) => {
     try {
       await task();
       return true;
     } catch (err) {
       console.error(`[persist] ${label} failed`, err);
-      if (modeRef.current === 'setup') {
+      if (modeRef.current === 'setup' && isCurrent()) {
         setProjectStatus('Couldn’t save your latest changes in this browser. Keep this tab open to avoid losing them.');
       }
       return false;
@@ -626,31 +559,7 @@ export default function App() {
     setIsResizingCard(false);
   }, []);
 
-  const cancelWidgetInteraction = React.useCallback(() => {
-    if (widgetInteractionCleanupRef.current) {
-      widgetInteractionCleanupRef.current();
-      widgetInteractionCleanupRef.current = null;
-    }
-    widgetDragRef.current = null;
-    widgetResizeRef.current = null;
-  }, []);
-
   React.useEffect(() => cancelCardResize, [cancelCardResize]);
-  React.useEffect(() => cancelWidgetInteraction, [cancelWidgetInteraction]);
-
-  React.useEffect(() => {
-    if (mode !== 'setup') {
-      cancelCardResize();
-      cancelWidgetInteraction();
-    }
-  }, [cancelCardResize, cancelWidgetInteraction, mode]);
-
-  React.useEffect(() => {
-    cancelCardResize();
-    cancelWidgetInteraction();
-    setupGroupDragRef.current = null;
-    stackDragRef.current = null;
-  }, [activeProjectId, cancelCardResize, cancelWidgetInteraction]);
 
   // Recording and replay
   const [recordingSession, setRecordingSession] = React.useState<RecordingSession | null>(null);
@@ -661,8 +570,9 @@ export default function App() {
   const materialLocked = studyRounds.some(Boolean);
   const materialLockedRef = React.useRef(false);
   materialLockedRef.current = materialLocked;
-  const materialIssue = mode === 'setup' && isProjectHydrated && materialLocked
-    ? studyMaterialIssue(cards, studyRounds) : '';
+  const materialIssue = React.useMemo(() => mode === 'setup' && isProjectHydrated && materialLocked && guidedStudy
+    ? studyMaterialIssue(cards, studyRounds, guidedStudy) : '',
+    [mode, isProjectHydrated, materialLocked, guidedStudy, cards, studyRounds]);
   const recordingId = recordingSession ? sessionKey(recordingSession) : undefined;
   const discardedSessionIdsRef = React.useRef<Set<string>>(new Set());
   const [isRecording, setIsRecording] = React.useState(false);
@@ -706,9 +616,7 @@ export default function App() {
   const samplerRafRef = React.useRef<number | null>(null);
   const setupGroupDragRef = React.useRef<SetupGroupDragState | null>(null);
   const stackDragRef = React.useRef<StackDragState | null>(null);
-  const widgetDragRef = React.useRef<WidgetDragState | null>(null);
-  const widgetResizeRef = React.useRef<WidgetResizeState | null>(null);
-  const widgetInteractionCleanupRef = React.useRef<(() => void) | null>(null);
+  const [dragPreview, setDragPreview] = React.useState<CardData[] | null>(null);
   const [stackDropPreview, setStackDropPreview] = React.useState<{ x: number; y: number; w: number; h: number; label: string } | null>(null);
   React.useEffect(() => {
     const clear = () => setStackDropPreview(null);
@@ -816,24 +724,13 @@ export default function App() {
     const inFlight = assetUrlPromiseRef.current.get(assetId);
     if (inFlight) return inFlight;
 
+    const cache = assetUrlRef.current;
     const promise = (async () => {
       const asset = await persistGetAsset(assetId);
-      if (!asset) return null;
-      const cachedAfterRead = assetUrlRef.current.get(assetId);
+      if (!asset || cache !== assetUrlRef.current) return null;
+      const cachedAfterRead = cache.get(assetId);
       if (cachedAfterRead) return cachedAfterRead;
-      const mime = asset.mime || 'application/octet-stream';
-      let blob: Blob;
-      if (asset.blob && typeof (asset.blob as Blob).arrayBuffer === 'function') {
-        const candidate = asset.blob as Blob;
-        if (candidate.type === mime) {
-          blob = candidate;
-        } else {
-          blob = new Blob([await candidate.arrayBuffer()], { type: mime });
-        }
-      } else {
-        blob = new Blob([asset.blob as BlobPart], { type: mime });
-      }
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(asset.blob);
       assetUrlRef.current.set(assetId, url);
       return url;
     })();
@@ -900,14 +797,8 @@ export default function App() {
       const previous = queueRef.current;
       const next = previous ? previous.then(task, task) : task();
       queueRef.current = next;
-      void next.then(
-        () => {
-          if (queueRef.current === next) queueRef.current = null;
-        },
-        () => {
-          if (queueRef.current === next) queueRef.current = null;
-        }
-      );
+      const clear = () => { if (queueRef.current === next) queueRef.current = null; };
+      void next.then(clear, clear);
       return next;
     },
     []
@@ -945,42 +836,14 @@ export default function App() {
     stacks,
     workflow,
   ]);
-  const latestBoardStateRef = React.useRef<{
-    cards: CardData[];
-    stacks: StackData[];
-    workflow: SortWorkflowData;
-    activeStageId: string | null;
-    sortConfig: SortConfig;
-    cardWidth: number;
-    cardHeight: number;
-    cardLayoutMode: CardLayoutMode;
-    recordingSessionId?: string;
-  }>({
-    cards,
-    stacks,
-    workflow,
-    activeStageId,
-    sortConfig,
-    cardWidth,
-    cardHeight,
-    cardLayoutMode,
-    recordingSessionId: recordingId,
-  });
+  const latestBoardState = { cards, stacks, workflow, activeStageId, sortConfig,
+    cardWidth, cardHeight, cardLayoutMode, recordingSessionId: recordingId };
+  const latestBoardStateRef = React.useRef(latestBoardState);
+  latestBoardStateRef.current = latestBoardState;
   const immediateCardSaveRef = React.useRef<{
     cards: CardData[];
     promise: Promise<boolean>;
   } | null>(null);
-  latestBoardStateRef.current = {
-    cards,
-    stacks,
-    workflow,
-    activeStageId,
-    sortConfig,
-    cardWidth,
-    cardHeight,
-    cardLayoutMode,
-    recordingSessionId: recordingId,
-  };
 
   const buildImmediateBoardSnapshot = React.useCallback((): PersistedBoardV1 | null => {
     if (!boardId || !isProjectHydrated) return null;
@@ -1002,6 +865,22 @@ export default function App() {
     };
   }, [boardId, isProjectHydrated]);
 
+  const pendingAssets = React.useRef(new Map<string, Blob>());
+  const writeBoard = React.useCallback(async (board: PersistedBoardV1) => {
+    const assets: Array<{ id: string; blob: Blob; mime: string }> = [];
+    if (pendingAssets.current.size) {
+      for (const card of board.cards) {
+        for (const id of [card.assetId, card.posterAssetId]) {
+          const blob = id && pendingAssets.current.get(id);
+          if (id && blob) assets.push({ id, blob, mime: blob.type });
+        }
+      }
+    }
+    if (!assets.length) return persistPutBoard(board);
+    await persistPutBoard(board, assets);
+    for (const { id } of assets) pendingAssets.current.delete(id);
+  }, []);
+
   const persistBoardSnapshot = React.useCallback(
     (snapshot: PersistedBoardV1, label: string, immediate = false) => {
       const revision = boardSaveRevisionRef.current + 1;
@@ -1011,7 +890,7 @@ export default function App() {
       const task = () => {
         if (latestBoardSaveRevisionRef.current.get(snapshot.id) !== revision) return Promise.resolve(true);
         return runSafePersistence(label, async () => {
-          await persistPutBoard(snapshot);
+          await writeBoard(snapshot);
           const completedRevision = completedBoardSaveRevisionRef.current.get(snapshot.id) || 0;
           let authoritativeSnapshot = snapshot;
           if (completedRevision > revision) {
@@ -1019,9 +898,10 @@ export default function App() {
             // If an older request nevertheless completes last, restore the newest
             // known snapshot before reporting the save as complete.
             authoritativeSnapshot = latestBoardSnapshotRef.current.get(snapshot.id) || snapshot;
-            await persistPutBoard(authoritativeSnapshot);
+            await writeBoard(authoritativeSnapshot);
           }
           completedBoardSaveRevisionRef.current.set(snapshot.id, Math.max(completedRevision, revision));
+          if (latestBoardSaveRevisionRef.current.get(snapshot.id) === revision) clearTextAdditions(snapshot.id);
           await persistTouchProject(authoritativeSnapshot.id, authoritativeSnapshot.updatedAt);
           if (activeProjectIdRef.current === snapshot.id && latestBoardSaveRevisionRef.current.get(snapshot.id) === revision) {
             setProjectStatus(prev => prev.startsWith('Couldn’t save your latest changes') ? '' : prev);
@@ -1035,11 +915,12 @@ export default function App() {
               )
               .sort((a, b) => b.updatedAt - a.updatedAt)
           );
-        });
+        }, () => activeProjectIdRef.current === snapshot.id &&
+          latestBoardSaveRevisionRef.current.get(snapshot.id) === revision);
       };
       return immediate ? task() : enqueuePersistenceTask(boardSaveInFlightRef, task);
     },
-    [enqueuePersistenceTask, runSafePersistence]
+    [enqueuePersistenceTask, runSafePersistence, writeBoard]
   );
 
   const persistCurrentBoardSnapshot = React.useCallback(
@@ -1122,7 +1003,7 @@ export default function App() {
   );
 
   const persistCurrentRecordingSession = React.useCallback(
-    async (label: string) => {
+    async (label: string, immediate = false) => {
       if (mode !== 'sort' || !isRecording) return true;
       if (!boardId || !isProjectHydrated || !recordingSession) return true;
       if (discardedSessionIdsRef.current.has(sessionKey(recordingSession))) return true;
@@ -1135,7 +1016,7 @@ export default function App() {
         boardId,
         updatedAt,
         recording: sanitized,
-      }, label);
+      }, label, immediate);
     },
     [boardId, isProjectHydrated, isRecording, mode, persistSessionSnapshot, recordingSession]
   );
@@ -1143,18 +1024,9 @@ export default function App() {
   const persistCurrentRecordingSessionImmediately = React.useCallback(
     async (label: string) => {
       cancelPendingCameraSave();
-      if (mode !== 'sort' || !isRecording) return true;
-      if (!boardId || !isProjectHydrated || !recordingSession) return true;
-      if (discardedSessionIdsRef.current.has(sessionKey(recordingSession))) return true;
-      return persistSessionSnapshot({
-        version: 1,
-        id: sessionKey(recordingSession),
-        boardId,
-        updatedAt: Date.now(),
-        recording: sanitizeRecording(recordingSession),
-      }, label, true);
+      return persistCurrentRecordingSession(label, true);
     },
-    [boardId, cancelPendingCameraSave, isProjectHydrated, isRecording, mode, persistSessionSnapshot, recordingSession]
+    [cancelPendingCameraSave, persistCurrentRecordingSession]
   );
 
   const flushCurrentRecordingSession = React.useCallback(
@@ -1226,7 +1098,7 @@ export default function App() {
         try {
           const asset = card.assetId ? await persistGetAsset(card.assetId) : undefined;
           if (!asset) continue;
-          const aspectRatio = await readAspectRatioFromBlob(asset.blob);
+          const aspectRatio = await readImageAspectRatioFromBlob(asset.blob);
           if (!isValidAspectRatio(aspectRatio)) continue;
           if (activeProjectIdRef.current !== projectId) continue;
 
@@ -1243,6 +1115,8 @@ export default function App() {
               };
             })
           );
+        } catch {
+          if (activeProjectIdRef.current === projectId) setProjectStatus('Could not read one or more image sizes.');
         } finally {
           aspectProbeInFlightRef.current.delete(key);
         }
@@ -1265,7 +1139,6 @@ export default function App() {
     [getCardDims]
   );
 
-  const getClosedCardBounds = getCardBounds;
   const getQSortCardBounds = React.useCallback(
     (card: CardData): WidgetCardBounds => {
       const dims = getCardDims(card, cardWidth, 'as-is');
@@ -1297,13 +1170,13 @@ export default function App() {
         nextCards,
         nextWorkflow,
         stageId,
-        isQSortStage ? getQSortCardBounds : getClosedCardBounds,
+        isQSortStage ? getQSortCardBounds : getCardBounds,
         viewport,
         nextMode,
         layoutVersion ?? currentSurfaceLayoutVersion
       );
     },
-    [surfaceViewport, getClosedCardBounds, getQSortCardBounds, currentSurfaceLayoutVersion]
+    [surfaceViewport, getCardBounds, getQSortCardBounds, currentSurfaceLayoutVersion]
   );
 
   const commitBoardState = React.useCallback((nextCards: CardData[], nextStacks: StackData[]) => {
@@ -1371,9 +1244,7 @@ export default function App() {
 
   const applySetupSnapshot = React.useCallback(
     async (projectId: string, snapshot: SetupSnapshotV1) => {
-      const hydratedCards = await hydrateCardsFromPersisted(
-        snapshot.cards.map((c) => ({ ...c, src: undefined }))
-      );
+      const hydratedCards = await hydrateCardsFromPersisted(snapshot.cards);
       if (activeProjectIdRef.current !== projectId || materialLockedRef.current || modeRef.current !== 'setup') return;
       const runtimeState = resolveRuntimeWorkflowState(
         snapshot.sortConfig,
@@ -1427,7 +1298,6 @@ export default function App() {
     setReplayResizeWarningDismissed(false);
   }, [cancelReplayFrame]);
 
-  // Keep latest cards for unmount cleanup.
   const cardsRef = React.useRef<CardData[]>(cards);
   React.useEffect(() => {
     cardsRef.current = cards;
@@ -1494,10 +1364,7 @@ export default function App() {
     if (!boardId) return;
     let cancelled = false;
     setIsProjectHydrated(false);
-    setSelectedCardIds([]);
-    setSelectedStackId(null);
-    setSelectedWidgetId(null);
-    setIsDetailsDrawerOpen(false);
+    handleClearSelection();
     discardedSessionIdsRef.current.clear();
 
     (async () => {
@@ -1527,6 +1394,7 @@ export default function App() {
 
       const pendingEdit = readPendingCardMetaEdit(boardId);
       const locked = activeProject?.study && studyRecordings(activeProject.study, persistedSessions).some(Boolean);
+      if (persisted && !locked) persisted = recoverTextAdditions(persisted);
       const pendingCardIndex = pendingEdit && persisted && !locked
         ? persisted.cards.findIndex((card) => card.id === pendingEdit.edit.cardId)
         : -1;
@@ -1549,29 +1417,17 @@ export default function App() {
       }
 
       if (!persisted) {
-        const starter: CardData[] = [];
-        await persistPutBoard({
-          version: 2,
-          id: boardId,
-          updatedAt: Date.now(),
-          sortConfig: DEFAULT_SORT_CONFIG,
-          cardW: DEFAULT_CARD_W,
-          cardH: fixedCardHeightFromWidth(DEFAULT_CARD_W),
-          cardLayoutMode: DEFAULT_CARD_LAYOUT_MODE,
-          stacks: [],
-          workflow: createWorkflowForTemplate('open', 1200, 800, starter.length),
-          activeStageId: undefined,
-          cards: toPersistedCards(starter),
-        });
+        const blank = blankBoard(boardId, Date.now());
+        await persistPutBoard(blank);
         if (cancelled) return;
         setSortConfig(DEFAULT_SORT_CONFIG);
         setCardWidth(DEFAULT_CARD_W);
         setCardLayoutMode(DEFAULT_CARD_LAYOUT_MODE);
         setStacks([]);
-        setWorkflow(createWorkflowForTemplate('open', 1200, 800, starter.length));
+        setWorkflow(blank.workflow);
         setActiveStageId(null);
-        setCards(starter);
-        zTop.current = Math.max(...starter.map((c) => c.z), 0);
+        setCards([]);
+        zTop.current = 0;
         setSessions([]);
         setRecordingSession(null);
         setIsRecording(false);
@@ -1590,9 +1446,7 @@ export default function App() {
       const activeSession = interrupted ? latest :
         (persisted.activeSessionId && sessionItems.find((s) => s.id === persisted.activeSessionId)) || latest;
 
-      const hydratedCards = await hydrateCardsFromPersisted(
-        persisted.cards.map((c) => ({ ...c, src: undefined }))
-      );
+      const hydratedCards = await hydrateCardsFromPersisted(persisted.cards);
       if (cancelled) return;
       const runtimeState = resolveRuntimeWorkflowState(
         persisted.sortConfig,
@@ -1613,9 +1467,7 @@ export default function App() {
       void probeMissingImageAspectRatios(boardId, runtimeState.cards);
 
       if (activeSession?.recording) {
-        const cardsAtStart = await hydrateCardsFromPersisted(
-          activeSession.recording.cardsAtStart.map((card) => ({ ...card, src: undefined, posterSrc: undefined }))
-        );
+        const cardsAtStart = await hydrateCardsFromPersisted(activeSession.recording.cardsAtStart);
         if (cancelled) return;
         setRecordingSession({ ...activeSession.recording, cardsAtStart });
       } else {
@@ -1646,16 +1498,12 @@ export default function App() {
     stopSampler,
   ]);
 
-  // Revoke object URLs on unmount.
-  React.useEffect(() => {
-    return () => {
-      for (const url of assetUrlRef.current.values()) {
-        URL.revokeObjectURL(url);
-      }
-      assetUrlRef.current.clear();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  React.useEffect(() => () => {
+    for (const url of assetUrlRef.current.values()) URL.revokeObjectURL(url);
+    assetUrlRef.current = new Map();
+    assetUrlPromiseRef.current.clear();
+    pendingAssets.current.clear();
+  }, [boardId]);
 
   const bringToFront = React.useCallback((id: string) => {
     zTop.current += 1;
@@ -1674,7 +1522,7 @@ export default function App() {
   }, []);
   const openMediaPreview = React.useCallback((cardId: string) => {
     const source = modeRef.current === 'end' ? replayViewRef.current?.recording.cardsAtStart : cardsRef.current;
-    const card = source?.find(entry => entry.id === cardId && entry.kind !== 'text');
+    const card = source?.find(entry => entry.id === cardId);
     if (!card || previewCard) return;
     recordEvent({ type: 'preview-open', tMs: nowRecMs(), cardId });
     setPreviewCard(card);
@@ -1683,20 +1531,6 @@ export default function App() {
     if (previewCard) recordEvent({ type: 'preview-close', tMs: nowRecMs(), cardId: previewCard.id });
     setPreviewCard(null);
   }, [nowRecMs, recordEvent, previewCard]);
-
-  const bringStackToFront = React.useCallback((stackId: string) => {
-    setCards((prev) => {
-      const members = getStackCards(prev, stackId);
-      if (members.length === 0) return prev;
-      const zBase = prev.reduce((max, card) => (card.stackId === stackId ? max : Math.max(max, card.z)), zTop.current);
-      zTop.current = zBase + members.length;
-      const nextZById = new Map<string, number>();
-      members.forEach((member, index) => {
-        nextZById.set(member.id, zBase + members.length - index);
-      });
-      return prev.map((card) => (nextZById.has(card.id) ? { ...card, z: nextZById.get(card.id)! } : card));
-    });
-  }, []);
 
   const handleSelectCard = React.useCallback(
     (cardId: string, options?: { toggle?: boolean }) => {
@@ -1712,13 +1546,6 @@ export default function App() {
     },
     []
   );
-
-  const handleClearSelection = React.useCallback(() => {
-    setSelectedCardIds([]);
-    setSelectedStackId(null);
-    setSelectedWidgetId(null);
-    setIsDetailsDrawerOpen(false);
-  }, []);
 
   const handleSelectStack = React.useCallback((stackId: string) => {
     if (modeRef.current !== 'setup') return;
@@ -1797,6 +1624,7 @@ export default function App() {
       if (patch.name !== undefined) nextMeta.name = patch.name;
       if (patch.notes !== undefined) nextMeta.notes = patch.notes;
       if (patch.frontText !== undefined) nextMeta.frontText = patch.frontText;
+      if (shouldFollowName) nextMeta.frontText = mergedName;
       const unchanged =
         current.meta.name === nextMeta.name &&
         current.meta.notes === nextMeta.notes &&
@@ -1871,9 +1699,31 @@ export default function App() {
   const resumable = mode === 'setup' && isProjectHydrated && sortConfig.type !== 'qsort' &&
     recordingSession?.events && !recordingSession.completedAt && !recordingSession.studyRound &&
     recordingSession.sortConfig.type === sortConfig.type && recordingSession.cardW === cardWidth &&
+    (sortConfig.type !== 'open' || ((recordingSession.sortConfig.stacksEnabled !== false) === stacksEnabled &&
+      (recordingSession.sortConfig.zoomEnabled === true) === zoomEnabled)) &&
     recordingSession.cardLayoutModeAtStart === cardLayoutMode &&
     JSON.stringify(recordingSession.workflowAtStart) === JSON.stringify(toPersistedWorkflow(workflow)) &&
     sameStudyMaterial(recordingSession.cardsAtStart, cards) ? recordingSession : null;
+
+  const startRecording = React.useCallback((session: RecordingSession, offset: number, centerOnResume = false) => {
+    const sessionItem: SessionItem = { id: sessionKey(session), updatedAt: Date.now(), recording: sanitizeRecording(session) };
+    const initialCamera = cameraAt(
+      session.cameraTrack,
+      offset,
+      defaultCameraView(session.boardW, session.boardH)
+    );
+    resumeCenterRef.current = centerOnResume ? { x: initialCamera.centerX, y: initialCamera.centerY } : undefined;
+    lastSortCameraRef.current = initialCamera;
+    setSortViewScale(initialCamera.scale);
+    recordingRef.current.startPerf = performance.now() - offset;
+    recordingRef.current.lastSampleMs = -1;
+    recordingRef.current.activeSeg = null;
+    isRecordingRef.current = true;
+    setRecordingSession(session);
+    setSessions((prev) => [sessionItem, ...prev.filter((s) => s.id !== sessionKey(session))]);
+    setIsRecording(true);
+    setMode('sort');
+  }, []);
 
   const beginSortingWorkflow = React.useCallback((resume?: RecordingSession) => {
     stopReplayImmediate();
@@ -1928,28 +1778,8 @@ export default function App() {
     const session: RecordingSession = resume
       ? { ...resume, events: [...(resume.events || []), { type: 'resume', tMs: offset, at: new Date().toISOString() }] }
       : createFreshSortingSession(startCards, startWorkflow, startStageId, startStacks);
-    const sessionItem: SessionItem = { id: sessionKey(session), updatedAt: Date.now(), recording: sanitizeRecording(session) };
-    const initialCamera = cameraAt(
-      session.cameraTrack,
-      offset,
-      defaultCameraView(session.boardW, session.boardH)
-    );
-    resumeCenterRef.current = resume ? { x: initialCamera.centerX, y: initialCamera.centerY } : undefined;
-    lastSortCameraRef.current = initialCamera;
-    setSortViewScale(initialCamera.scale);
-    recordingRef.current.startPerf = performance.now() - offset;
-    recordingRef.current.lastSampleMs = -1;
-    recordingRef.current.activeSeg = null;
-
     setProjectStatus('');
-    setRecordingSession(session);
-    setSessions((prev) => [sessionItem, ...prev.filter((s) => s.id !== sessionKey(session))]);
-    setIsRecording(true);
-    setSelectedCardIds([]);
-    setSelectedStackId(null);
-    setSelectedWidgetId(null);
-    setIsDetailsDrawerOpen(false);
-    setMode('sort');
+    startRecording(session, offset, !!resume);
   }, [
     activeProjectId,
     activeStageId,
@@ -1960,6 +1790,7 @@ export default function App() {
     reflowCardsForStage,
     sortConfig.type,
     stacks,
+    startRecording,
     stopReplayImmediate,
     stopSampler,
     workflow,
@@ -2075,10 +1906,7 @@ export default function App() {
   );
 
   const startReplay = React.useCallback(() => {
-    if (
-      !replayView ||
-      (!replayView.recording.events?.length && replayView.recording.segments.length === 0 && (replayView.recording.cameraTrack?.length || 0) <= 1 && (replayView.recording.stackTrack?.length || 0) <= 1)
-    ) return;
+    if (!replayView) return;
 
     cancelReplayFrame();
     const startTime = replayTimeMs >= replayView.index.durationMs ? 0 : replayTimeMs;
@@ -2125,6 +1953,14 @@ export default function App() {
     return () => window.removeEventListener('resize', onWindowResize);
   }, [appendCameraKeyframe]);
 
+  const restoreStudySetup = React.useCallback(() => {
+    const setup = sessionSetupSnapshotRef.current;
+    if (!setup || setup.projectId !== activeProjectIdRef.current) return;
+    commitBoardState(setup.cards.map(card => ({ ...card })), []);
+    setWorkflow(setup.workflow);
+    setActiveStageId(setup.activeStageId);
+  }, [commitBoardState]);
+
   const endSorting = React.useCallback(async () => {
     if (finishInFlightRef.current || pauseInFlightRef.current) return;
     finishInFlightRef.current = true;
@@ -2146,12 +1982,7 @@ export default function App() {
         stopSampler();
         stopReplayImmediate();
         setRecordingSession(completed);
-        if (sessionSetupSnapshotRef.current && sessionSetupSnapshotRef.current.projectId === activeProjectIdRef.current) {
-          const setup = sessionSetupSnapshotRef.current;
-          commitBoardState(setup.cards.map(c => ({ ...c })), []);
-          setWorkflow(setup.workflow);
-          setActiveStageId(setup.activeStageId);
-        }
+        restoreStudySetup();
         await fullscreen.exit(appFullscreenRef.current);
         setMode('setup');
         setProjectStatus('Round saved in this browser.');
@@ -2170,10 +2001,6 @@ export default function App() {
       recordingRef.current.activeSeg = null;
       stopSampler();
       stopReplay();
-      setSelectedCardIds([]);
-      setSelectedStackId(null);
-      setSelectedWidgetId(null);
-      setActiveWidgetDropIndicator(null);
       await fullscreen.exit(appFullscreenRef.current);
       setRecordingSession(finished);
       showReplaySession(finished);
@@ -2183,7 +2010,7 @@ export default function App() {
       finishInFlightRef.current = false;
       setIsProjectBusy(false);
     }
-  }, [guidedStudy, boardId, cancelPendingCameraSave, persistSessionSnapshot, commitBoardState, stopReplayImmediate, fullscreen.exit, recordingSession, showReplaySession, stopReplay, stopSampler]);
+  }, [guidedStudy, boardId, cancelPendingCameraSave, persistSessionSnapshot, restoreStudySetup, stopReplayImmediate, fullscreen.exit, recordingSession, showReplaySession, stopReplay, stopSampler]);
 
   const returnToSetupFromReplay = React.useCallback(() => {
     stopReplayImmediate();
@@ -2226,7 +2053,7 @@ export default function App() {
     setSelectedWidgetId(null);
     setActiveWidgetDropIndicator(null);
 
-    if (isRecordingRef.current && !isReplayingRef.current && members.length > 0) {
+    if (isRecordingRef.current && !isReplayingRef.current) {
       const t = nowRecMs();
       setRecordingSession((prev) =>
         prev
@@ -2259,25 +2086,20 @@ export default function App() {
   const selectSession = React.useCallback(
     async (sessionId: string) => {
       const s = sessions.find((x) => x.id === sessionId);
-      if (!s) return;
-
-      const rec = s.recording;
-      const requestId = replaySelectionRequestRef.current + 1;
-      replaySelectionRequestRef.current = requestId;
-      showReplaySession(rec);
-
-      // Text cards render immediately; persisted media URLs are filled in-place
-      // once IndexedDB hydration completes. A later selection wins the race.
-      const cardsAtStart = await hydrateCardsFromPersisted(rec.cardsAtStart.map((c) => ({ ...c, src: undefined })));
-      if (replaySelectionRequestRef.current !== requestId) return;
-
-      const currentView = replayViewRef.current;
-      if (!currentView || sessionKey(currentView.recording) !== sessionKey(rec)) return;
-      const hydratedRecording = { ...rec, cardsAtStart };
-      const nextView = { recording: hydratedRecording, index: buildReplayIndex(hydratedRecording) };
-      replayViewRef.current = nextView;
-      replayRef.current.index = nextView.index;
-      setReplayView(nextView);
+      if (!s) return false;
+      const requestId = ++replaySelectionRequestRef.current;
+      try {
+        const cardsAtStart = await hydrateCardsFromPersisted(s.recording.cardsAtStart);
+        if (requestId !== replaySelectionRequestRef.current) return false;
+        showReplaySession({ ...s.recording, cardsAtStart });
+        setProjectStatus('');
+        return true;
+      } catch {
+        if (requestId === replaySelectionRequestRef.current) {
+          setProjectStatus('Could not open the replay. Please try again.');
+        }
+        return false;
+      }
     },
     [hydrateCardsFromPersisted, sessions, showReplaySession]
   );
@@ -2292,24 +2114,43 @@ export default function App() {
         cards: cards.map(card => ({ ...card })), stacks: stacks.map(stack => ({ ...stack })),
         workflow: toPersistedWorkflow(workflow), activeStageId,
       };
-      if (sessions[0]) await selectSession(sessions[0].id);
-      else stopReplayImmediate();
-      setProjectStatus('');
+      if (sessions[0]) {
+        if (!await selectSession(sessions[0].id)) return;
+      } else {
+        stopReplayImmediate();
+        setProjectStatus('');
+      }
       setMode('end');
     } finally { setIsProjectBusy(false); }
   }, [activeProjectId, activeStageId, cards, flushCurrentBoardSnapshot, isProjectBusy, mode, selectSession, sessions, stacks, stopReplayImmediate, workflow]);
 
-  const addTextCard = React.useCallback(async () => {
-    if (mode !== 'setup' || !activeProjectId || materialLockedRef.current) return;
-    pushSetupUndoSnapshotIfNeeded(activeProjectId);
-    zTop.current += 1;
+  const appendCards = React.useCallback((added: CardData[]) => {
+    const projectId = activeProjectIdRef.current;
+    if (!projectId || materialLockedRef.current || modeRef.current !== 'setup') return;
+    pushSetupUndoSnapshotIfNeeded(projectId);
     setSelectedStackId(null);
-    const prev = cardsRef.current;
-    const idx = prev.length;
-    const seedSource =
-      sortConfig.type !== 'open' && workflowRef.current.templateId === sortConfig.type
-        ? getSeedSourceWidget(workflowRef.current, activeStageIdRef.current)
-        : null;
+    const currentWorkflow = workflowRef.current;
+    const seedSource = currentWorkflow.templateId !== 'open'
+      ? getSeedSourceWidget(currentWorkflow, activeStageIdRef.current) : null;
+    let nextCards = [...cardsRef.current, ...added];
+    if (seedSource) {
+      const { stageId, widget } = seedSource;
+      nextCards = assignCardsToWidgetZone(nextCards, stageId, widget.id, WIDGET_ZONE_CONTENT,
+        added.map(card => card.id), { insertAt: 'back' });
+      nextCards = reflowCardsForStage(nextCards, currentWorkflow, stageId);
+      setActiveStageId(stageId);
+      setSelectedWidgetId(widget.id);
+    }
+    if (added.length === 1 && added[0].kind === 'text') {
+      stageTextAddition(projectId, nextCards.find(card => card.id === added[0].id)!);
+    }
+    commitBoardState(nextCards, stacksRef.current);
+  }, [commitBoardState, pushSetupUndoSnapshotIfNeeded, reflowCardsForStage]);
+
+  const addTextCard = () => {
+    if (busyRef.current || sortStartInFlightRef.current) return;
+    const idx = cardsRef.current.length;
+    zTop.current += 1;
     const nextCard: CardData = {
       id: nanoid(),
       kind: 'text',
@@ -2319,27 +2160,10 @@ export default function App() {
       y: 28 + idx * 16,
       z: zTop.current,
     };
-    let nextCards = [...prev, nextCard];
-    if (seedSource) {
-      nextCards = assignCardsToWidgetZone(
-        nextCards,
-        seedSource.stageId,
-        seedSource.widget.id,
-        WIDGET_ZONE_CONTENT,
-        [nextCard.id],
-        { insertAt: 'back' }
-      );
-      nextCards = reflowCardsForStage(nextCards, workflowRef.current, seedSource.stageId);
-      if (activeStageIdRef.current !== seedSource.stageId) {
-        setActiveStageId(seedSource.stageId);
-      }
-      setSelectedWidgetId(seedSource.widget.id);
-    }
-    const snapshot = buildImmediateBoardSnapshot();
-    if (!snapshot || !(await persistBoardSnapshot({ ...snapshot, cards: toPersistedCards(nextCards),
-      activeStageId: seedSource?.stageId || snapshot.activeStageId, updatedAt: Date.now() }, 'save new text card', true))) return;
-    if (activeProjectIdRef.current === activeProjectId) commitBoardState(nextCards, stacksRef.current);
-  }, [activeProjectId, buildImmediateBoardSnapshot, persistBoardSnapshot, commitBoardState, mode, pushSetupUndoSnapshotIfNeeded, reflowCardsForStage, sortConfig.type]);
+    appendCards([nextCard]);
+  };
+  const appendCardsRef = React.useRef(appendCards);
+  appendCardsRef.current = appendCards;
 
   const addLocalMedia = React.useCallback((files: File[]) => {
     if (modeRef.current !== 'setup' || materialLockedRef.current) return;
@@ -2351,7 +2175,6 @@ export default function App() {
     if (mediaFiles.length === 0) return;
 
     void (async () => {
-      const persistedAssetIds: string[] = [];
       try {
         const planned = await Promise.all(
           mediaFiles.map(async ({ file, i, kind }) => {
@@ -2371,7 +2194,7 @@ export default function App() {
                 posterBlob: videoMeta.posterBlob,
               };
             }
-            const aspectRatio = await readAspectRatioFromBlob(file).catch(() => undefined);
+            const aspectRatio = await readImageAspectRatioFromBlob(file).catch(() => undefined);
             return {
               file,
               i,
@@ -2386,46 +2209,20 @@ export default function App() {
           })
         );
 
-        const persisted = await runSafePersistence('media ingest', async () => {
-          await Promise.all(
-            planned.flatMap((item) => {
-              const operations = [persistPutAsset(item.assetId, item.file, item.file.type)];
-              if (item.posterAssetId && item.posterBlob) {
-                operations.push(persistPutAsset(item.posterAssetId, item.posterBlob, item.posterBlob.type || 'image/jpeg'));
-              }
-              return operations;
-            })
-          );
-        });
-        if (!persisted) return;
-
-        persistedAssetIds.push(
-          ...planned.flatMap((item) => [item.assetId, item.posterAssetId].filter((value): value is string => !!value))
-        );
-
-        if (modeRef.current !== 'setup' || materialLockedRef.current || activeProjectIdRef.current !== targetProjectId) {
-          await runSafePersistence('media ingest rollback', async () => {
-            await Promise.all(persistedAssetIds.map((assetId) => persistDeleteAsset(assetId)));
-          });
-          return;
-        }
-
-        pushSetupUndoSnapshotIfNeeded(targetProjectId);
-        setSelectedStackId(null);
+        if (modeRef.current !== 'setup' || materialLockedRef.current ||
+            activeProjectIdRef.current !== targetProjectId || busyRef.current) return;
         const prev = cardsRef.current;
-        const seedSource =
-          sortConfig.type !== 'open' && workflowRef.current.templateId === sortConfig.type
-            ? getSeedSourceWidget(workflowRef.current, activeStageIdRef.current)
-            : null;
         const addedCards: CardData[] = [];
 
         for (const item of planned) {
           zTop.current += 1;
           const src = URL.createObjectURL(item.file);
           assetUrlRef.current.set(item.assetId, src);
+          pendingAssets.current.set(item.assetId, item.file);
           const posterSrc = item.posterBlob ? URL.createObjectURL(item.posterBlob) : undefined;
-          if (item.posterAssetId && posterSrc) {
+          if (item.posterAssetId && item.posterBlob && posterSrc) {
             assetUrlRef.current.set(item.posterAssetId, posterSrc);
+            pendingAssets.current.set(item.posterAssetId, item.posterBlob);
           }
           const cardIndex = prev.length + item.i;
           addedCards.push({
@@ -2449,34 +2246,13 @@ export default function App() {
           });
         }
 
-        let nextCards = [...prev, ...addedCards];
-        if (seedSource) {
-          nextCards = assignCardsToWidgetZone(
-            nextCards,
-            seedSource.stageId,
-            seedSource.widget.id,
-            WIDGET_ZONE_CONTENT,
-            addedCards.map((card) => card.id),
-            { insertAt: 'back' }
-          );
-          nextCards = reflowCardsForStage(nextCards, workflowRef.current, seedSource.stageId);
-          if (activeStageIdRef.current !== seedSource.stageId) {
-            setActiveStageId(seedSource.stageId);
-          }
-          setSelectedWidgetId(seedSource.widget.id);
-        }
-        commitBoardState(nextCards, stacksRef.current);
+        appendCardsRef.current(addedCards);
       } catch (err) {
         console.error('[cards] add local media failed', err);
-        if (persistedAssetIds.length > 0) {
-          await runSafePersistence('media ingest cleanup', async () => {
-            await Promise.all(persistedAssetIds.map((assetId) => persistDeleteAsset(assetId)));
-          });
-        }
         setProjectStatus('Adding media failed.');
       }
     })();
-  }, [commitBoardState, pushSetupUndoSnapshotIfNeeded, reflowCardsForStage, runSafePersistence, sortConfig.type]);
+  }, []);
 
   const deleteCards = React.useCallback((ids: string[]) => {
     if (mode !== 'setup' || !activeProjectId || materialLockedRef.current) return;
@@ -2484,46 +2260,27 @@ export default function App() {
     if (idSet.size === 0) return;
     if (!cards.some((c) => idSet.has(c.id))) return;
     pushSetupUndoSnapshotIfNeeded(activeProjectId);
-    for (const target of cards) {
-      if (!idSet.has(target.id)) continue;
-      if (target.kind === 'image' || target.kind === 'video') {
-        if (target.src?.startsWith('blob:')) {
-          URL.revokeObjectURL(target.src);
-        }
-        if (target.assetId) {
-          const cached = assetUrlRef.current.get(target.assetId);
-          if (cached) {
-            URL.revokeObjectURL(cached);
-            assetUrlRef.current.delete(target.assetId);
-          }
-        }
-      }
-      if (target.kind === 'video' && target.posterAssetId) {
-        if (target.posterSrc?.startsWith('blob:')) {
-          URL.revokeObjectURL(target.posterSrc);
-        }
-        const cachedPoster = assetUrlRef.current.get(target.posterAssetId);
-        if (cachedPoster) {
-          URL.revokeObjectURL(cachedPoster);
-          assetUrlRef.current.delete(target.posterAssetId);
-        }
+    const filteredCards = cards.filter(card => !idSet.has(card.id));
+    const retained = new Set(filteredCards.flatMap(card => [card.assetId, card.posterAssetId]));
+    for (const card of cards) {
+      if (!idSet.has(card.id)) continue;
+      for (const id of [card.assetId, card.posterAssetId]) {
+        if (!id || retained.has(id)) continue;
+        const url = assetUrlRef.current.get(id);
+        if (url) URL.revokeObjectURL(url);
+        assetUrlRef.current.delete(id);
       }
     }
-    const filteredCards = cards.filter((card) => !idSet.has(card.id));
-    let nextStacks = stacksRef.current;
+    const nextStacks = stacksRef.current;
     if (sortConfig.type !== 'open' && workflowRef.current.templateId === sortConfig.type && activeStageIdRef.current) {
       const nextCards = reflowCardsForStage(filteredCards, workflowRef.current, activeStageIdRef.current);
       commitBoardState(nextCards, nextStacks);
     } else {
       const normalized = dissolveSmallStacks(filteredCards, stacksRef.current);
       commitBoardState(normalized.cards, normalized.stacks);
-      nextStacks = normalized.stacks;
     }
     setSelectedCardIds((prev) => prev.filter((id) => !idSet.has(id)));
     setPreviewCard(prev => prev && idSet.has(prev.id) ? null : prev);
-    if (selectedStackIdRef.current && !nextStacks.some((stack) => stack.id === selectedStackIdRef.current)) {
-      setSelectedStackId(null);
-    }
     setIsDetailsDrawerOpen(false);
     scheduleAssetGc('delete cards');
   }, [
@@ -2537,16 +2294,12 @@ export default function App() {
     sortConfig.type,
   ]);
 
-  const deleteCard = React.useCallback((id: string) => {
-    deleteCards([id]);
-  }, [deleteCards]);
-
   const handleDeleteSelectedCard = React.useCallback(() => {
     if (!selectedCard) return;
     const ok = window.confirm(`Delete "${selectedCard.meta.name || 'this card'}"?`);
     if (!ok) return;
-    deleteCard(selectedCard.id);
-  }, [deleteCard, selectedCard]);
+    deleteCards([selectedCard.id]);
+  }, [deleteCards, selectedCard]);
 
   const handleDeleteSelectedCards = React.useCallback(() => {
     if (selectedCardCount <= 1) return;
@@ -2555,8 +2308,8 @@ export default function App() {
     deleteCards(selectedCardIds);
   }, [deleteCards, selectedCardCount, selectedCardIds]);
 
-  const createProjectWithCards = React.useCallback(
-    async (name: string, nextCards: CardData[], nextSortConfig: SortConfig = DEFAULT_SORT_CONFIG) => {
+  const createBlankProject = React.useCallback(
+    async (name: string) => {
       const projectId = nanoid();
       const now = Date.now();
       const project: PersistedProjectV1 = {
@@ -2566,26 +2319,8 @@ export default function App() {
         createdAt: now,
         updatedAt: now,
       };
-      console.info('[projects] create start', {
-        projectId,
-        name,
-        cards: nextCards.length,
-        sortType: nextSortConfig.type,
-      });
       await persistPutProject(project);
-      await persistPutBoard({
-        version: 2,
-        id: projectId,
-        updatedAt: now,
-        sortConfig: nextSortConfig,
-        cardW: DEFAULT_CARD_W,
-        cardH: fixedCardHeightFromWidth(DEFAULT_CARD_W),
-        cardLayoutMode: DEFAULT_CARD_LAYOUT_MODE,
-        stacks: [],
-        workflow: createWorkflowForTemplate('open', 1200, 800, nextCards.length),
-        activeStageId: undefined,
-        cards: toPersistedCards(nextCards),
-      });
+      await persistPutBoard(blankBoard(projectId, now));
       await persistSetActiveProjectId(projectId);
       setSetupUndoPastForProject(projectId, [], true);
       activateProject(projectId);
@@ -2597,8 +2332,6 @@ export default function App() {
         console.error('[projects] create refresh failed; using optimistic local state', { projectId, err });
       }
 
-      console.info('[projects] create success', { projectId, name });
-      return projectId;
     },
     [activateProject, refreshProjects, setSetupUndoPastForProject]
   );
@@ -2618,9 +2351,7 @@ export default function App() {
         stopSampler();
         stopReplayImmediate();
         await persistSetActiveProjectId(projectId);
-        setSelectedCardIds([]);
-        setSelectedStackId(null);
-        setIsDetailsDrawerOpen(false);
+        handleClearSelection();
         activateProject(projectId);
         setProjectStatus('');
       } catch (err) {
@@ -2634,7 +2365,6 @@ export default function App() {
 
   const handleCreateProject = React.useCallback(() => {
     if (isProjectBusy) {
-      console.info('[projects] create ignored: project flow busy');
       setProjectStatus('Project action in progress. Please wait.');
       return;
     }
@@ -2647,7 +2377,7 @@ export default function App() {
           throw new Error('Could not save the latest board changes');
         }
         const projectName = `Project ${projects.length + 1}`;
-        await createProjectWithCards(projectName, [], DEFAULT_SORT_CONFIG);
+        await createBlankProject(projectName);
         setIsFirstVisit(false);
         setMode('setup');
         setProjectStatus(`Created "${projectName}".`);
@@ -2658,7 +2388,7 @@ export default function App() {
         setIsProjectBusy(false);
       }
     })();
-  }, [activeProjectId, createProjectWithCards, flushCurrentBoardSnapshot, isProjectBusy, projects.length]);
+  }, [activeProjectId, createBlankProject, flushCurrentBoardSnapshot, isProjectBusy, projects.length]);
 
   const handleRenameProject = React.useCallback(() => {
     if (!activeProject || isProjectBusy) return;
@@ -2802,8 +2532,11 @@ export default function App() {
     if (!guidedStudy || !boardId || materialIssue || studyActionRef.current || isProjectBusy) return;
     studyActionRef.current = true;
     setIsProjectBusy(true);
+    const alreadyFullscreen = document.fullscreenElement === appFullscreenRef.current;
+    let entered = false;
+    let started = false;
     try {
-      if (startInFullscreen) await fullscreen.enter(appFullscreenRef.current);
+      if (startInFullscreen) entered = await fullscreen.enter(appFullscreenRef.current);
       if (!(await flushCurrentBoardSnapshot('save before study round', boardId))) {
         setProjectStatus('Could not save the latest changes. Please try starting the round again.');
         return;
@@ -2847,25 +2580,17 @@ export default function App() {
       commitBoardState(nextCards, []);
       setWorkflow(nextWorkflow);
       setActiveStageId(stageId);
-      setRecordingSession(session);
-      setSessions(previous => [{ id: sessionKey(session), updatedAt: Date.now(), recording: sanitizeRecording(session) },
-        ...previous.filter(s => s.id !== sessionKey(session))]);
-      recordingRef.current.startPerf = performance.now() - offset;
-      recordingRef.current.lastSampleMs = -1;
-      recordingRef.current.activeSeg = null;
-      const camera = cameraAt(session.cameraTrack, offset, defaultCameraView(session.boardW, session.boardH));
-      lastSortCameraRef.current = camera;
-      setSortViewScale(camera.scale);
-      isRecordingRef.current = true;
-      setIsRecording(true);
-      setSelectedCardIds([]);
-      setSelectedWidgetId(null);
+      startRecording(session, offset);
       setProjectStatus('Saved in this browser.');
       setShowStudyWorkspace(false);
-      setMode('sort');
+      started = true;
     } catch (error) {
       setProjectStatus(`Could not start the round: ${error instanceof Error ? error.message : 'Please try again.'}`);
-    } finally { studyActionRef.current = false; setIsProjectBusy(false); }
+    } finally {
+      if (entered && !alreadyFullscreen && !started) await fullscreen.exit(appFullscreenRef.current);
+      studyActionRef.current = false;
+      setIsProjectBusy(false);
+    }
   };
   const pauseStudyRound = async () => {
     if (isProjectBusy || pauseInFlightRef.current || finishInFlightRef.current) return;
@@ -2888,12 +2613,7 @@ export default function App() {
       isRecordingRef.current = false;
       setIsRecording(false);
       stopSampler();
-      if (sessionSetupSnapshotRef.current && sessionSetupSnapshotRef.current.projectId === activeProjectIdRef.current) {
-        const setup = sessionSetupSnapshotRef.current;
-        commitBoardState(setup.cards.map(c => ({ ...c })), []);
-        setWorkflow(setup.workflow);
-        setActiveStageId(setup.activeStageId);
-      }
+      restoreStudySetup();
       await fullscreen.exit(appFullscreenRef.current);
       setMode('setup');
       setProjectStatus('Your progress is saved. Resume whenever you are ready.');
@@ -2905,8 +2625,7 @@ export default function App() {
     // Study replay starts from an already restored board. There is no live
     // sorting pose to undo when returning to the study.
     sessionSetupSnapshotRef.current = null;
-    try { await selectSession(sessionKey(recording)); setMode('end'); }
-    catch { setProjectStatus('Could not open the replay. Please try again.'); }
+    try { if (await selectSession(sessionKey(recording))) setMode('end'); }
     finally { setIsProjectBusy(false); }
   };
   const saveStudyDesign = async (definition: StudyDefinition) => {
@@ -2991,7 +2710,9 @@ export default function App() {
     studyLinkHandled.current = true;
     const existing = projects.find(p => p.id === activeProjectId && p.study?.id === slug) || projects.find(p => p.study?.id === slug);
     if (existing) {
-      void persistSetActiveProjectId(existing.id);
+      void persistSetActiveProjectId(existing.id).catch(() => {
+        if (activeProjectIdRef.current === existing.id) setProjectStatus('Could not save your project selection.');
+      });
       activateProject(existing.id);
       setIsFirstVisit(false);
       setIsStudyLoading(false);
@@ -3002,17 +2723,22 @@ export default function App() {
     }
   }, [projectBootstrapped, activeProjectId, isProjectBusy, projects, activateProject, handoff]);
 
-
   // Start IndexedDB writes as part of the commit. A page navigation cannot
   // reliably wait for asynchronous work first started from pagehide.
   React.useLayoutEffect(() => {
     if (!boardId || !isProjectHydrated) return;
-    if (mode !== 'setup') return;
+    // Fullscreen entry can resize Setup while the study transaction is saving
+    // the new round. A late layout save would replace its active session.
+    if (mode !== 'setup' || studyActionRef.current) return;
     const immediateSave = immediateCardSaveRef.current;
     if (immediateSave?.cards === cards) {
       immediateCardSaveRef.current = null;
-      void immediateSave.promise.then((saved) => {
-        if (!saved) void persistCurrentBoardSnapshot('board autosave retry');
+      const revision = latestBoardSaveRevisionRef.current.get(boardId);
+      void immediateSave.promise.then(saved => {
+        if (!saved && modeRef.current === 'setup' && boardId === activeProjectIdRef.current &&
+            latestBoardSaveRevisionRef.current.get(boardId) === revision) {
+          void persistCurrentBoardSnapshot('board autosave retry');
+        }
       });
       return;
     }
@@ -3050,10 +2776,10 @@ export default function App() {
       return;
     }
     cancelPendingCameraSave();
-    // Journal completed actions before yielding. Camera-only frames already
-    // have a separate, incremental checkpoint above.
     journalRecording(boardId, sanitizeRecording(recordingSession));
-    void persistCurrentRecordingSession('session autosave');
+    // Without a camera journal, start each checkpoint immediately. The queue
+    // can otherwise skip a pending frame when the next scroll arrives.
+    void persistCurrentRecordingSession('session autosave', !!cameraOnly);
   }, [boardId, cancelPendingCameraSave, flushPendingCameraSave, isProjectHydrated, isRecording, mode, persistCurrentRecordingSession, recordingSession]);
 
   React.useLayoutEffect(() => {
@@ -3128,7 +2854,6 @@ export default function App() {
       options?: {
         baseWidth?: number;
         layoutMode?: CardLayoutMode;
-        snap?: boolean;
       }
     ) => {
       const baseWidth = options?.baseWidth ?? cardWidth;
@@ -3167,25 +2892,10 @@ export default function App() {
   const hasWidgetWorkflow = sortConfig.type !== 'open' && workflow.templateId === sortConfig.type;
 
   const buildSurfaceScene = React.useCallback(
-    (
-      stageId: string,
-      nextCards = cardsRef.current,
-      nextWorkflow = workflowRef.current,
-      nextMode = modeRef.current,
-      selectedWidgetIdArg: string | null = selectedWidgetId,
-      activeDrop?: WidgetDropIndicator | null
-    ) =>
-      buildStageSurfaceScene(
-        nextWorkflow,
-        stageId,
-        nextCards,
-        selectedWidgetIdArg,
-        nextMode,
-        surfaceViewport,
-        activeDrop,
-        currentSurfaceLayoutVersion
-      ),
-    [surfaceViewport, selectedWidgetId, currentSurfaceLayoutVersion]
+    (stageId: string, nextMode: Mode) => buildStageSurfaceScene(
+      workflowRef.current, stageId, cardsRef.current, null, nextMode, surfaceViewport, null, currentSurfaceLayoutVersion
+    ),
+    [surfaceViewport, currentSurfaceLayoutVersion]
   );
 
   const reflowActiveWidgetStageCards = React.useCallback(
@@ -3233,7 +2943,7 @@ export default function App() {
   }
 
   const compactAllStacks = React.useCallback(
-    (sourceCards: CardData[], sourceStacks: StackData[], snap = sortConfig.type === 'closed') => {
+    (sourceCards: CardData[], sourceStacks: StackData[]) => {
       let nextCards = sourceCards;
       for (const stack of sourceStacks) {
         const topCard = getTopCardForStack(nextCards, stack.id);
@@ -3241,14 +2951,13 @@ export default function App() {
         if (!topCard || count < 2) continue;
         nextCards = compactStackLayout(nextCards, stack.id, resolveCardPlacement, {
           anchor: { x: topCard.x, y: topCard.y },
-          snap,
           orderedIds: getStackCards(nextCards, stack.id).map((card) => card.id),
           zBase: zTop.current,
         });
       }
       return nextCards;
     },
-    [resolveCardPlacement, sortConfig.type]
+    [resolveCardPlacement]
   );
 
   const startCardResize = React.useCallback(
@@ -3287,7 +2996,6 @@ export default function App() {
 
       const leaderStart = startById.get(cardId);
       if (!leaderStart) return;
-      if (startById.size === 0) return;
 
       let ratioMin = 0;
       let ratioMax = Number.POSITIVE_INFINITY;
@@ -3313,7 +3021,7 @@ export default function App() {
         setCards((prev) => {
           const snapped = prev.map((card) => {
             if (!startById.has(card.id)) return card;
-            const placed = resolveCardPlacement(card, card.x, card.y, { snap: true });
+            const placed = resolveCardPlacement(card, card.x, card.y);
             if (card.x === placed.x && card.y === placed.y) return card;
             return { ...card, x: placed.x, y: placed.y };
           });
@@ -3367,7 +3075,7 @@ export default function App() {
             const dims = getCardDimensions(resized, cardLayoutMode, cardWidth);
             const rawX = start.centerX - dims.w / 2;
             const rawY = start.centerY - dims.h / 2;
-            const clamped = resolveCardPlacement(resized, rawX, rawY, { snap: false });
+            const clamped = resolveCardPlacement(resized, rawX, rawY);
             if (
               Math.abs(normalizeCardSizeScale(card.sizeScale) - nextScale) < 0.001 &&
               card.x === clamped.x &&
@@ -3408,6 +3116,16 @@ export default function App() {
     ]
   );
 
+  const resizeCards = React.useCallback((options: { layoutMode?: CardLayoutMode; baseWidth?: number }) => {
+    setCards(prev => {
+      const resized = prev.map(card => {
+        const { x, y } = resolveCardPlacement(card, card.x, card.y, options);
+        return { ...card, x, y };
+      });
+      return hasWidgetWorkflow ? reflowActiveWidgetStageCards(resized) : compactAllStacks(resized, stacksRef.current);
+    });
+  }, [compactAllStacks, hasWidgetWorkflow, reflowActiveWidgetStageCards, resolveCardPlacement]);
+
   const setLayoutMode = React.useCallback(
     (nextMode: CardLayoutMode) => {
       if (nextMode === cardLayoutMode) return;
@@ -3415,29 +3133,9 @@ export default function App() {
         pushSetupUndoSnapshotIfNeeded(activeProjectId);
       }
       setCardLayoutMode(nextMode);
-      setCards((prev) => {
-        const resized = prev.map((card) => {
-          const next = resolveCardPlacement(card, card.x, card.y, {
-            layoutMode: nextMode,
-          });
-          return { ...card, x: next.x, y: next.y };
-        });
-        return hasWidgetWorkflow
-          ? reflowActiveWidgetStageCards(resized)
-          : compactAllStacks(resized, stacksRef.current, sortConfig.type === 'closed');
-      });
+      resizeCards({ layoutMode: nextMode });
     },
-    [
-      activeProjectId,
-      cardLayoutMode,
-      compactAllStacks,
-      hasWidgetWorkflow,
-      mode,
-      pushSetupUndoSnapshotIfNeeded,
-      reflowActiveWidgetStageCards,
-      resolveCardPlacement,
-      sortConfig.type,
-    ]
+    [activeProjectId, cardLayoutMode, mode, pushSetupUndoSnapshotIfNeeded, resizeCards]
   );
 
   const handleCardWidthChange = React.useCallback(
@@ -3446,19 +3144,9 @@ export default function App() {
       const nextWidth = clampCardWidth(nextWidthRaw);
       if (nextWidth === cardWidth) return;
       setCardWidth(nextWidth);
-      setCards((prev) => {
-        const resized = prev.map((card) => {
-          const next = resolveCardPlacement(card, card.x, card.y, {
-            baseWidth: nextWidth,
-          });
-          return { ...card, x: next.x, y: next.y };
-        });
-        return hasWidgetWorkflow
-          ? reflowActiveWidgetStageCards(resized)
-          : compactAllStacks(resized, stacksRef.current, sortConfig.type === 'closed');
-      });
+      resizeCards({ baseWidth: nextWidth });
     },
-    [activeProjectId, cardWidth, compactAllStacks, hasWidgetWorkflow, mode, reflowActiveWidgetStageCards, resolveCardPlacement, sortConfig.type]
+    [activeProjectId, cardWidth, mode, resizeCards]
   );
 
   const reconcileStacksAfterDrop = React.useCallback(
@@ -3487,7 +3175,6 @@ export default function App() {
 
       if (target.type === 'stack') {
         return addCardsToStack(workingCards, workingStacks, target.stackId, movedIds, resolveCardPlacement, {
-          snap: sortConfig.type === 'closed',
           zBase: zTop.current,
         });
       }
@@ -3497,13 +3184,6 @@ export default function App() {
         return { cards: workingCards, stacks: workingStacks };
       }
 
-      if (targetCard.stackId) {
-        return addCardsToStack(workingCards, workingStacks, targetCard.stackId, movedIds, resolveCardPlacement, {
-          snap: sortConfig.type === 'closed',
-          zBase: zTop.current,
-        });
-      }
-
       const nextStack: StackData = {
         id: nanoid(),
         name: createStackName(workingStacks),
@@ -3511,11 +3191,10 @@ export default function App() {
       };
 
       return createStack(workingCards, workingStacks, [targetCard.id, ...movedIds], nextStack, resolveCardPlacement, {
-        snap: sortConfig.type === 'closed',
         zBase: zTop.current,
       });
     },
-    [getCardBounds, resolveCardPlacement, sortConfig.type, stacksEnabled]
+    [getCardBounds, resolveCardPlacement, stacksEnabled]
   );
 
   const handleStackDragStart = React.useCallback(
@@ -3531,10 +3210,8 @@ export default function App() {
         leaderId: leader.id,
         leaderStart: { x: leader.x, y: leader.y },
         pointerStart: { x: clientX, y: clientY },
-        memberIds: stackCards.map((card) => card.id),
         startById,
       };
-      bringStackToFront(stackId);
 
       if (modeRef.current === 'setup') {
         setSelectedCardIds([]);
@@ -3568,7 +3245,7 @@ export default function App() {
       latestDragRef.current = { cardId: leader.id, x: leader.x, y: leader.y };
       startSampler();
     },
-    [bringStackToFront, nowRecMs, recordingSession, startSampler]
+    [nowRecMs, recordingSession, startSampler]
   );
 
   const handleStackDragMove = React.useCallback(
@@ -3582,18 +3259,12 @@ export default function App() {
       const deltaX = (clientX - drag.pointerStart.x) / interactionScale;
       const deltaY = (clientY - drag.pointerStart.y) / interactionScale;
 
-      setCards((prev) => {
-        let changed = false;
-        const next = prev.map((card) => {
-          const start = drag.startById.get(card.id);
-          if (!start) return card;
-          const placed = resolveCardPlacement(card, start.x + deltaX, start.y + deltaY, { snap: false });
-          if (card.x === placed.x && card.y === placed.y) return card;
-          changed = true;
-          return { ...card, x: placed.x, y: placed.y };
-        });
-        return changed ? next : prev;
-      });
+      setDragPreview(cardsRef.current.map(card => {
+        const start = drag.startById.get(card.id);
+        if (!start) return card;
+        const { x, y } = resolveCardPlacement(card, start.x + deltaX, start.y + deltaY);
+        return { ...card, x, y };
+      }));
 
       if (isRecordingRef.current && !isReplayingRef.current && modeRef.current === 'sort') {
         latestDragRef.current = {
@@ -3611,6 +3282,7 @@ export default function App() {
       const drag = stackDragRef.current;
       if (!drag || drag.stackId !== stackId) return;
       stackDragRef.current = null;
+      setDragPreview(null);
 
       const currentCards = cardsRef.current;
       const leader = currentCards.find((card) => card.id === drag.leaderId);
@@ -3622,14 +3294,11 @@ export default function App() {
           : 1;
       const deltaX = (clientX - drag.pointerStart.x) / interactionScale;
       const deltaY = (clientY - drag.pointerStart.y) / interactionScale;
-      const dropPos = resolveCardPlacement(leader, drag.leaderStart.x + deltaX, drag.leaderStart.y + deltaY, { snap: false });
-      const finalPos = resolveCardPlacement(leader, drag.leaderStart.x + deltaX, drag.leaderStart.y + deltaY, {
-        snap: sortConfig.type === 'closed',
-      });
+      const dropPos = resolveCardPlacement(leader, drag.leaderStart.x + deltaX, drag.leaderStart.y + deltaY);
+      const finalPos = dropPos;
       const orderedIds = getStackCards(currentCards, stackId).map((card) => card.id);
       const nextCards = compactStackLayout(currentCards, stackId, resolveCardPlacement, {
         anchor: { x: finalPos.x, y: finalPos.y },
-        snap: sortConfig.type === 'closed',
         orderedIds,
         zBase: zTop.current,
       });
@@ -3653,7 +3322,7 @@ export default function App() {
           seg.t1 = t;
           seg.drop = { x: dropPos.x, y: dropPos.y };
           seg.final = { x: finalPos.x, y: finalPos.y };
-          const dropCards = currentCards;
+          const dropCards = dragPreview || nextCards;
           seg.groupMembers = (seg.groupMembers || []).map((member) => {
             const dropCard = dropCards.find((card) => card.id === member.cardId);
             const finalCard = nextCards.find((card) => card.id === member.cardId);
@@ -3672,6 +3341,7 @@ export default function App() {
       }
     },
     [
+      dragPreview,
       commitBoardState,
       nowRecMs,
       pushSetupUndoSnapshotIfNeeded,
@@ -3682,169 +3352,6 @@ export default function App() {
       stopSampler,
       zoomEnabled,
     ]
-  );
-
-  const applyWorkflowWidgetRect = React.useCallback(
-    (widgetId: string, rect: { x: number; y: number; w: number; h: number }) => {
-      const stageId = activeStageIdRef.current;
-      if (!stageId) return;
-      const currentWidget = workflowRef.current.widgets.find((widget) => widget.id === widgetId);
-      const minSize = currentWidget ? getMinimumWidgetSize(currentWidget) : { minW: 220, minH: 180 };
-      const clampedRect = clampWidgetRect(
-        rect,
-        boardSize.width || 1200,
-        boardSize.height || 800,
-        minSize.minW,
-        minSize.minH
-      );
-      const nextWorkflow = patchWorkflowWidget(workflowRef.current, widgetId, clampedRect);
-      workflowRef.current = nextWorkflow;
-      setWorkflow(nextWorkflow);
-      commitBoardState(reflowCardsForStage(cardsRef.current, nextWorkflow, stageId), stacksRef.current);
-    },
-    [boardSize.height, boardSize.width, commitBoardState, reflowCardsForStage]
-  );
-
-  const handleWidgetDragStart = React.useCallback(
-    (widgetId: string, pointer: { pointerId: number; clientX: number; clientY: number }) => {
-      if (modeRef.current !== 'setup' || !hasWidgetWorkflow) return;
-      const projectId = activeProjectIdRef.current;
-      if (!projectId) return;
-      const widget = workflowRef.current.widgets.find((entry) => entry.id === widgetId);
-      if (!widget || widget.kind !== 'qsort') return;
-
-      cancelWidgetInteraction();
-      setSelectedCardIds([]);
-      setSelectedStackId(null);
-      setSelectedWidgetId(widgetId);
-      setIsDetailsDrawerOpen(true);
-      widgetDragRef.current = {
-        widgetId,
-        pointerStart: { x: pointer.clientX, y: pointer.clientY },
-        rectStart: { x: widget.x, y: widget.y, w: widget.w, h: widget.h },
-      };
-
-      const previousBodyCursor = typeof document !== 'undefined' && document.body ? document.body.style.cursor : '';
-      if (typeof document !== 'undefined' && document.body) {
-        document.body.style.cursor = 'grabbing';
-      }
-      let didMutate = false;
-
-      const cleanup = () => {
-        window.removeEventListener('pointermove', handlePointerMove);
-        window.removeEventListener('pointerup', handlePointerStop);
-        window.removeEventListener('pointercancel', handlePointerStop);
-        if (typeof document !== 'undefined' && document.body) {
-          document.body.style.cursor = previousBodyCursor;
-        }
-        if (widgetInteractionCleanupRef.current === cleanup) {
-          widgetInteractionCleanupRef.current = null;
-        }
-        widgetDragRef.current = null;
-      };
-
-      const handlePointerStop = (event: PointerEvent) => {
-        if (event.pointerId !== pointer.pointerId) return;
-        cleanup();
-      };
-
-      const handlePointerMove = (event: PointerEvent) => {
-        if (event.pointerId !== pointer.pointerId) return;
-        const drag = widgetDragRef.current;
-        if (!drag || drag.widgetId !== widgetId) return;
-        if (modeRef.current !== 'setup' || activeProjectIdRef.current !== projectId) {
-          cleanup();
-          return;
-        }
-        const dx = event.clientX - drag.pointerStart.x;
-        const dy = event.clientY - drag.pointerStart.y;
-        if (!didMutate && (dx !== 0 || dy !== 0)) {
-          pushSetupUndoSnapshotIfNeeded(projectId);
-          didMutate = true;
-        }
-        applyWorkflowWidgetRect(widgetId, {
-          x: drag.rectStart.x + dx,
-          y: drag.rectStart.y + dy,
-          w: drag.rectStart.w,
-          h: drag.rectStart.h,
-        });
-      };
-
-      window.addEventListener('pointermove', handlePointerMove);
-      window.addEventListener('pointerup', handlePointerStop);
-      window.addEventListener('pointercancel', handlePointerStop);
-      widgetInteractionCleanupRef.current = cleanup;
-    },
-    [applyWorkflowWidgetRect, cancelWidgetInteraction, hasWidgetWorkflow, pushSetupUndoSnapshotIfNeeded]
-  );
-
-  const handleWidgetResizeStart = React.useCallback(
-    (widgetId: string, pointer: { pointerId: number; clientX: number; clientY: number; edge: ResizeEdge }) => {
-      if (modeRef.current !== 'setup' || !hasWidgetWorkflow) return;
-      const projectId = activeProjectIdRef.current;
-      if (!projectId) return;
-      const widget = workflowRef.current.widgets.find((entry) => entry.id === widgetId);
-      if (!widget || widget.kind !== 'qsort') return;
-
-      cancelWidgetInteraction();
-      setSelectedCardIds([]);
-      setSelectedStackId(null);
-      setSelectedWidgetId(widgetId);
-      setIsDetailsDrawerOpen(true);
-      widgetResizeRef.current = {
-        widgetId,
-        edge: pointer.edge,
-        pointerStart: { x: pointer.clientX, y: pointer.clientY },
-        rectStart: { x: widget.x, y: widget.y, w: widget.w, h: widget.h },
-      };
-
-      const previousBodyCursor = typeof document !== 'undefined' && document.body ? document.body.style.cursor : '';
-      if (typeof document !== 'undefined' && document.body) {
-        document.body.style.cursor = cursorForResizeEdge(pointer.edge);
-      }
-      let didMutate = false;
-
-      const cleanup = () => {
-        window.removeEventListener('pointermove', handlePointerMove);
-        window.removeEventListener('pointerup', handlePointerStop);
-        window.removeEventListener('pointercancel', handlePointerStop);
-        if (typeof document !== 'undefined' && document.body) {
-          document.body.style.cursor = previousBodyCursor;
-        }
-        if (widgetInteractionCleanupRef.current === cleanup) {
-          widgetInteractionCleanupRef.current = null;
-        }
-        widgetResizeRef.current = null;
-      };
-
-      const handlePointerStop = (event: PointerEvent) => {
-        if (event.pointerId !== pointer.pointerId) return;
-        cleanup();
-      };
-
-      const handlePointerMove = (event: PointerEvent) => {
-        if (event.pointerId !== pointer.pointerId) return;
-        const resize = widgetResizeRef.current;
-        if (!resize || resize.widgetId !== widgetId) return;
-        if (modeRef.current !== 'setup' || activeProjectIdRef.current !== projectId) {
-          cleanup();
-          return;
-        }
-        const dx = event.clientX - resize.pointerStart.x;
-        const dy = event.clientY - resize.pointerStart.y;
-        if (!didMutate && (dx !== 0 || dy !== 0)) {
-          pushSetupUndoSnapshotIfNeeded(projectId);
-          didMutate = true;
-        }
-        applyWorkflowWidgetRect(widgetId, resizeRectForEdge(resize.rectStart, resize.edge, dx, dy));
-      };
-
-      window.addEventListener('pointermove', handlePointerMove);
-      window.addEventListener('pointerup', handlePointerStop);
-      window.addEventListener('pointercancel', handlePointerStop);
-      widgetInteractionCleanupRef.current = cleanup;
-    },
-    [applyWorkflowWidgetRect, cancelWidgetInteraction, hasWidgetWorkflow, pushSetupUndoSnapshotIfNeeded]
   );
 
   const handleCreateClosedTarget = React.useCallback(() => {
@@ -3889,15 +3396,12 @@ export default function App() {
         widgets: workflowRef.current.widgets.map((widget) => {
           if (widget.id !== selectedWidgetId) return widget;
           const patched = updater(widget);
-          const minSize = getMinimumWidgetSize(patched);
           return {
             ...patched,
             ...clampWidgetRect(
               patched,
               boardSize.width || 1200,
               boardSize.height || 800,
-              minSize.minW,
-              minSize.minH
             ),
           } as BoardWidgetData;
         }),
@@ -3956,18 +3460,22 @@ export default function App() {
     selectedWidgetId,
   ]);
 
-  const handleGenerateQSortDistribution = React.useCallback(() => {
-    if (mode !== 'setup' || !selectedWidgetId) return;
-    const selected = workflowRef.current.widgets.find((widget) => widget.id === selectedWidgetId);
-    if (!selected || selected.kind !== 'qsort') return;
-    const generatedBuckets = buildNormalDistributionBuckets(cardsRef.current.length, selected.buckets.length || 7);
-    const nextBuckets = generatedBuckets.map((generated, index) => ({
-      ...generated,
-      id: selected.buckets[index]?.id ?? generated.id,
-      label: selected.buckets[index]?.label ?? generated.label,
-    }));
-    handlePatchSelectedWidget((widget) => (widget.kind === 'qsort' ? { ...widget, buckets: nextBuckets } : widget));
-  }, [handlePatchSelectedWidget, mode, selectedWidgetId]);
+  const handleDragCancel = React.useCallback(() => {
+    stackDragRef.current = null;
+    setupGroupDragRef.current = null;
+    dragSurfaceSceneRef.current = null;
+    recordingRef.current.activeSeg = null;
+    stopSampler();
+    setDragPreview(null);
+    setActiveWidgetDropIndicator(null);
+    setStackDropPreview(null);
+  }, [stopSampler]);
+
+  React.useEffect(() => {
+    cancelCardResize();
+    handleDragCancel();
+    if (mode !== 'setup') handleClearSelection();
+  }, [activeProjectId, mode, cancelCardResize, handleDragCancel, handleClearSelection]);
 
   const handleDragTraceStart = React.useCallback(
     (id: string, x: number, y: number, input: 'keyboard' | 'pointer' = 'pointer') => {
@@ -3995,7 +3503,7 @@ export default function App() {
         setActiveWidgetDropIndicator(null);
         const stageId = activeStageIdRef.current;
         dragSurfaceSceneRef.current = stageId
-          ? buildSurfaceScene(stageId, cardsRef.current, workflowRef.current, modeRef.current, null)
+          ? buildSurfaceScene(stageId, modeRef.current)
           : null;
       } else {
         dragSurfaceSceneRef.current = null;
@@ -4030,27 +3538,19 @@ export default function App() {
   );
 
   const handleDragTraceSample = React.useCallback(
-    (id: string, x: number, y: number, dragPoint?: { x: number; y: number }) => {
+    (id: string, x: number, y: number, dragPoint: { x: number; y: number }) => {
       if (modeRef.current === 'setup') {
         const setupDrag = setupGroupDragRef.current;
         if (setupDrag && setupDrag.leaderId === id) {
-          const selectedSet = new Set(setupDrag.selectedIds);
           const deltaX = x - setupDrag.leaderStart.x;
           const deltaY = y - setupDrag.leaderStart.y;
 
-          setCards((prev) => {
-            let changed = false;
-            const next = prev.map((card) => {
-              if (!selectedSet.has(card.id) || card.id === id) return card;
-              const startPos = setupDrag.startById.get(card.id);
-              if (!startPos) return card;
-              const clamped = resolveCardPlacement(card, startPos.x + deltaX, startPos.y + deltaY, { snap: false });
-              if (card.x === clamped.x && card.y === clamped.y) return card;
-              changed = true;
-              return { ...card, x: clamped.x, y: clamped.y };
-            });
-            return changed ? next : prev;
-          });
+          setDragPreview(cardsRef.current.map(card => {
+            const start = setupDrag.startById.get(card.id);
+            if (!start || card.id === id) return card;
+            const placed = resolveCardPlacement(card, start.x + deltaX, start.y + deltaY);
+            return { ...card, x: placed.x, y: placed.y };
+          }));
         }
       }
 
@@ -4076,13 +3576,8 @@ export default function App() {
         const stageId = activeStageIdRef.current;
         const card = cardsRef.current.find((entry) => entry.id === id);
         if (card && stageId) {
-          const scene = dragSurfaceSceneRef.current || buildSurfaceScene(stageId, cardsRef.current, workflowRef.current, 'sort', null);
-          const target = dragPoint
-            ? findStageSurfaceDropTarget(scene, { x: dragPoint.x, y: dragPoint.y, w: 0, h: 0 })
-            : (() => {
-                const dims = getCardDims(card);
-                return findStageSurfaceDropTarget(scene, { x, y, w: dims.w, h: dims.h });
-              })();
+          const scene = dragSurfaceSceneRef.current || buildSurfaceScene(stageId, 'sort');
+          const target = findStageSurfaceDropTarget(scene, { ...dragPoint, w: 0, h: 0 });
           if (target) {
             const validation = validateWidgetDrop(workflowRef.current, stageId, target, card, cardsRef.current);
             setActiveWidgetDropIndicator((previous) =>
@@ -4109,7 +3604,7 @@ export default function App() {
       // rAF sampler will pick this up.
       latestDragRef.current = { cardId: id, x, y };
     },
-    [buildSurfaceScene, getCardBounds, getCardDims, hasWidgetWorkflow, isRecording, isReplaying, resolveCardPlacement, stacksEnabled]
+    [buildSurfaceScene, getCardBounds, hasWidgetWorkflow, isRecording, isReplaying, resolveCardPlacement, stacksEnabled]
   );
 
   const handleMoveEnd = React.useCallback(
@@ -4121,11 +3616,9 @@ export default function App() {
       const sourceStacks = stacksRef.current;
       const card = sourceCards.find((c) => c.id === id);
       const dropPos = card
-        ? resolveCardPlacement(card, newX, newY, { snap: false })
+        ? resolveCardPlacement(card, newX, newY)
         : { x: newX, y: newY, w: cardWidth, h: cardHeight };
-      const finalPos = card
-        ? resolveCardPlacement(card, newX, newY, { snap: sortConfig.type === 'closed' })
-        : { x: newX, y: newY, w: cardWidth, h: cardHeight };
+      const finalPos = dropPos;
       const isSetup = mode === 'setup';
       const setupDrag = setupGroupDragRef.current;
       const selectionAtDrop = selectedCardIdsRef.current;
@@ -4146,7 +3639,7 @@ export default function App() {
         const stageId = activeStageIdRef.current;
         let nextCards = sourceCards;
         if (stageId) {
-          const scene = buildSurfaceScene(stageId, sourceCards, workflowRef.current, mode === 'setup' ? 'setup' : 'sort', null);
+          const scene = buildSurfaceScene(stageId, mode);
           const hit = dropPoint
             ? findStageSurfaceDropTarget(scene, { x: dropPoint.x, y: dropPoint.y, w: 0, h: 0 })
             : findStageSurfaceDropTarget(scene, { x: dropPos.x, y: dropPos.y, w: finalPos.w, h: finalPos.h });
@@ -4228,6 +3721,7 @@ export default function App() {
         commitBoardState(nextState.cards, nextState.stacks);
       }
       if (setupDrag && setupDrag.leaderId === id) {
+        setDragPreview(null);
         setupGroupDragRef.current = null;
       }
       setActiveWidgetDropIndicator(null);
@@ -4327,11 +3821,7 @@ export default function App() {
 
   const setSortType = React.useCallback(
     (type: SortType) => {
-      if (type === sortConfig.type) return;
-      if (mode !== 'setup') {
-        setSortConfig((current) => ({ ...current, type }));
-        return;
-      }
+      if (type === sortConfig.type || mode !== 'setup' || sortStartInFlightRef.current || busyRef.current) return;
 
       if (activeProjectId) {
         pushSetupUndoSnapshotIfNeeded(activeProjectId);
@@ -4379,7 +3869,6 @@ export default function App() {
           cardsRef.current.length
         );
         const grid = nextWorkflow.widgets.find(widget => widget.kind === 'qsort')!;
-        if (grid.kind !== 'qsort') return;
         nextWorkflow.stages = nextWorkflow.stages.filter(stage => stage.kind === 'qsort').map(stage => ({ ...stage, order: 0 }));
         nextWorkflow.widgets = [grid];
         grid.title = 'Q-Sort';
@@ -4496,7 +3985,6 @@ export default function App() {
     if (selectedCardIds.length < 2) return;
     const stack = createStackRecord();
     const result = createStack(cards, stacks, selectedCardIds, stack, resolveCardPlacement, {
-      snap: false,
       zBase: zTop.current,
     });
     pushSetupUndoSnapshotIfNeeded(activeProjectId);
@@ -4523,7 +4011,6 @@ export default function App() {
       if (mode !== 'setup' || !activeProjectId || sortConfig.type !== 'open' || !stacksEnabled) return;
       if (selectedCardIds.length === 0) return;
       const result = addCardsToStack(cards, stacks, stackId, selectedCardIds, resolveCardPlacement, {
-        snap: false,
         zBase: zTop.current,
       });
       pushSetupUndoSnapshotIfNeeded(activeProjectId);
@@ -4557,7 +4044,7 @@ export default function App() {
 
   const handleRenameStack = React.useCallback((stackId: string, name: string) => {
     const trimmed = name.trim();
-    if (!trimmed || mode === 'end' || sortConfig.type !== 'open') return;
+    if (!trimmed || !activeProjectId || mode === 'end' || sortConfig.type !== 'open') return;
     const target = stacksRef.current.find(stack => stack.id === stackId);
     if (!target || target.name === trimmed) return;
     if (mode === 'setup' && activeProjectId) pushSetupUndoSnapshotIfNeeded(activeProjectId);
@@ -4570,21 +4057,9 @@ export default function App() {
     }
   }, [activeProjectId, mode, nowRecMs, pushSetupUndoSnapshotIfNeeded, sortConfig.type]);
 
-  const handleRenameSelectedStack = React.useCallback(
-    (name: string) => {
-      if (mode !== 'setup' || !activeProjectId || !selectedStack || sortConfig.type !== 'open') return;
-      const trimmed = name.trim();
-      if (!trimmed || trimmed === selectedStack.name) return;
-      pushSetupUndoSnapshotIfNeeded(activeProjectId);
-      setStacks((prev) => prev.map((stack) => (stack.id === selectedStack.id ? { ...stack, name: trimmed } : stack)));
-    },
-    [activeProjectId, mode, pushSetupUndoSnapshotIfNeeded, selectedStack, sortConfig.type]
-  );
-
   const handleSortSelectedStack = React.useCallback(() => {
     if (mode !== 'setup' || !activeProjectId || !selectedStack || sortConfig.type !== 'open') return;
     const result = sortStack(cards, stacks, selectedStack.id, stackSortKey, resolveCardPlacement, {
-      snap: false,
       zBase: zTop.current,
     });
     pushSetupUndoSnapshotIfNeeded(activeProjectId);
@@ -4604,8 +4079,7 @@ export default function App() {
 
   const handleShuffleSelectedStack = React.useCallback(() => {
     if (mode !== 'setup' || !activeProjectId || !selectedStack || sortConfig.type !== 'open') return;
-    const result = shuffleStack(cards, stacks, selectedStack.id, resolveCardPlacement, {
-      snap: false,
+    const result = sortStack(cards, stacks, selectedStack.id, 'shuffle', resolveCardPlacement, {
       zBase: zTop.current,
     });
     pushSetupUndoSnapshotIfNeeded(activeProjectId);
@@ -4615,7 +4089,6 @@ export default function App() {
   const handleSplitSelectedStack = React.useCallback(() => {
     if (mode !== 'setup' || !activeProjectId || !selectedStack || sortConfig.type !== 'open') return;
     const result = splitStack(cards, stacks, selectedStack.id, createStackRecord(), resolveCardPlacement, {
-      snap: false,
       zBase: zTop.current,
       splitOffset: STACK_SPLIT_OFFSET_PX,
     });
@@ -4751,8 +4224,8 @@ export default function App() {
     [activeWorkflowStageId, sortConfig.type, workflow]
   );
   const stackBadges = React.useMemo(
-    () => mode === 'end' || sortConfig.type !== 'open' || !stacksEnabled ? [] : buildStackBadges(cards, stacks, cardWidth, cardLayoutMode, selectedStackId),
-    [cards, stacks, cardWidth, cardLayoutMode, mode, selectedStackId, sortConfig.type, stacksEnabled]
+    () => mode === 'end' || sortConfig.type !== 'open' || !stacksEnabled ? [] : buildStackBadges(dragPreview || cards, stacks, cardWidth, cardLayoutMode, selectedStackId),
+    [dragPreview, cards, stacks, cardWidth, cardLayoutMode, mode, selectedStackId, sortConfig.type, stacksEnabled]
   );
   const detailsPanelContext = React.useMemo<DetailsPanelContext>(() => {
     if (sortConfig.type === 'closed' && selectedWidget) {
@@ -4783,64 +4256,11 @@ export default function App() {
       if (selectedWidget.kind === 'pre-sort') {
         return {
           kind: 'pre-sort-widget',
-          widget: selectedWidget,
-          counts: [
-            countCardsInWidgetZone(cards, selectedWidget.stageId, selectedWidget.id, selectedWidget.zones[0]?.id || ''),
-            countCardsInWidgetZone(cards, selectedWidget.stageId, selectedWidget.id, selectedWidget.zones[1]?.id || ''),
-          ],
-          onUpdateTitle: (title) => handlePatchSelectedWidget((widget) => ({ ...widget, title })),
-          onUpdateZoneLabel: (zoneId, label) =>
-            handlePatchSelectedWidget((widget) =>
-              widget.kind !== 'pre-sort'
-                ? widget
-                : {
-                    ...widget,
-                    zones: widget.zones.map((zone) => (zone.id === zoneId ? { ...zone, label } : zone)) as typeof widget.zones,
-                  }
-            ),
         };
       }
       if (selectedWidget.kind === 'qsort') {
         return {
           kind: 'qsort-widget',
-          widget: selectedWidget,
-          laneCounts: selectedWidget.lanes.map((lane) =>
-            countCardsInWidgetZone(cards, selectedWidget.stageId, selectedWidget.id, lane.id)
-          ),
-          bucketCounts: selectedWidget.buckets.map((bucket) =>
-            countCardsInWidgetZone(cards, selectedWidget.stageId, selectedWidget.id, bucket.id)
-          ),
-          onUpdateTitle: (title) => handlePatchSelectedWidget((widget) => ({ ...widget, title })),
-          onUpdateLaneLabel: (laneId, label) =>
-            handlePatchSelectedWidget((widget) =>
-              widget.kind !== 'qsort'
-                ? widget
-                : {
-                    ...widget,
-                    lanes: widget.lanes.map((lane) => (lane.id === laneId ? { ...lane, label } : lane)),
-                  }
-            ),
-          onUpdateBucketLabel: (bucketId, label) =>
-            handlePatchSelectedWidget((widget) =>
-              widget.kind !== 'qsort'
-                ? widget
-                : {
-                    ...widget,
-                    buckets: widget.buckets.map((bucket) => (bucket.id === bucketId ? { ...bucket, label } : bucket)),
-                  }
-            ),
-          onUpdateBucketCapacity: (bucketId, capacity) =>
-            handlePatchSelectedWidget((widget) =>
-              widget.kind !== 'qsort'
-                ? widget
-                : {
-                    ...widget,
-                    buckets: widget.buckets.map((bucket) =>
-                      bucket.id === bucketId ? { ...bucket, capacity: Math.max(0, Math.floor(capacity)) } : bucket
-                    ),
-                  }
-            ),
-          onGenerateNormalDistribution: handleGenerateQSortDistribution,
         };
       }
     }
@@ -4851,7 +4271,7 @@ export default function App() {
         stack: selectedStack,
         count: selectedStackCount,
         sortKey: stackSortKey,
-        onUpdateName: handleRenameSelectedStack,
+        onUpdateName: name => handleRenameStack(selectedStack.id, name),
         onChangeSortKey: setStackSortKey,
         onSort: handleSortSelectedStack,
         onShuffle: handleShuffleSelectedStack,
@@ -4929,11 +4349,10 @@ export default function App() {
     handleDeleteSelectedCards,
     handleBeginSelectedCardMetaEdit,
     handleEndSelectedCardMetaEdit,
-    handleGenerateQSortDistribution,
     handlePatchSelectedWidget,
     handleRemoveCardFromStack,
     handleRemoveSelectionFromStack,
-    handleRenameSelectedStack,
+    handleRenameStack,
     handleShuffleSelectedStack,
     handleSortSelectedStack,
     handleSplitSelectedStack,
@@ -4958,10 +4377,15 @@ export default function App() {
     (selectedCardCount > 0 || selectedStackCount > 0 || !!selectedWidgetId) &&
     isDetailsDrawerOpen;
   const boardDragEnabled = !isReplaying && !isResizingCard;
-  const closedTargetCount = React.useMemo(
-    () => (sortConfig.type === 'closed' ? closedCategoryWidgets.length : 0),
-    [closedCategoryWidgets.length, sortConfig.type]
-  );
+  const liveBoardProps = {
+    cards: dragPreview || stageVisibleCards, stackBadges, stackDropPreview, surfaceScene: boardSurfaceScene,
+    baseCardWidth: cardWidth, cardLayoutMode, boardRef, dragEnabled: boardDragEnabled,
+    onRenameStack: isProjectBusy ? undefined : handleRenameStack,
+    onBringToFront: bringToFront, onMoveEnd: handleMoveEnd, onDragCancel: handleDragCancel,
+    onStackDragStart: handleStackDragStart, onStackDragMove: handleStackDragMove, onStackDragEnd: handleStackDragEnd,
+    onDragTraceStart: handleDragTraceStart, onDragTraceSample: handleDragTraceSample, onOpenPreview: openMediaPreview,
+  };
+  const closedTargetCount = closedCategoryWidgets.length;
   const canAddClosedTarget = closedTargetCount < 5;
   const sortingSetupIssue = React.useMemo(() => mode === 'sort' ? null : materialIssue || sortSetupIssue(
     cards, workflow, sortConfig.type, guidedStudy?.scale.reduce((sum, position) => sum + position.capacity, 0)
@@ -4988,9 +4412,8 @@ export default function App() {
   };
   const hasNextWorkflowStage =
     sortConfig.type === 'qsort' && activeWorkflowStageId ? !!getNextStageId(workflow, activeWorkflowStageId) : false;
-  const isCurrentWorkflowStageComplete =
-    hasWidgetWorkflow && activeWorkflowStageId ? isStageComplete(workflow, activeWorkflowStageId, cards) : true;
-  const canEndSorting = hasWidgetWorkflow ? isCurrentWorkflowStageComplete : true;
+  const canEndSorting = sortConfig.type === 'open' ||
+    (hasWidgetWorkflow && !!activeWorkflowStageId && isStageComplete(workflow, activeWorkflowStageId, cards));
   const incompleteStageCardCount = React.useMemo(() => {
     if (!hasWidgetWorkflow || !activeWorkflowStageId) return 0;
     const source = getSourceWidget(workflow, activeWorkflowStageId);
@@ -5011,19 +4434,8 @@ export default function App() {
         ? 'Place the remaining card before continuing.'
         : `Place all ${incompleteStageCardCount} remaining cards before continuing.`
       : null;
-  const activeSortStageLabel =
-    sortConfig.type === 'qsort' && activeWorkflowStageId
-      ? workflow.stages.find((stage) => stage.id === activeWorkflowStageId)?.name || null
-      : null;
-  const showSortStagePill = !!activeSortStageLabel && activeSortStageLabel !== getTemplateLabel(sortConfig.type);
   const cleanStudySort = !!guidedStudy && recordingSession?.surfaceLayoutVersion === 4 && !hasNextWorkflowStage;
   const studyPlacedCount = boardSurfaceScene?.surfaces.reduce((total, surface) => total + (surface.kind === 'qsort-stage' ? surface.buckets.reduce((sum, bucket) => sum + bucket.count, 0) : 0), 0) || 0;
-  const sortCompletionMessage =
-    sortConfig.type === 'qsort' && hasNextWorkflowStage
-      ? 'First impressions sorted.'
-      : sortConfig.type === 'qsort'
-        ? 'Distribution complete.'
-        : 'All cards placed.';
   React.useEffect(() => {
     if (mode !== 'setup' || showDemoProjects || showStudySetup || isFirstVisit) return;
 
@@ -5113,6 +4525,16 @@ export default function App() {
       }}>Retry save</button>
     </div> : null;
 
+  const projectImportInput = (
+    <input ref={projectImportInputRef} data-testid="project-import-input" className="srOnly"
+      aria-hidden="true" tabIndex={-1} type="file" accept=".zip,.sortboard.zip,application/zip"
+      onChange={event => {
+        const file = event.currentTarget.files?.[0];
+        if (file) handleImportProjectFile(file);
+        event.currentTarget.value = '';
+      }} />
+  );
+
   if (needsStudyImport) return <div className="app app--study"><div className="studyShell">
     <header className="studyHeader"><span><PanelsTopLeft />SortBoard / Study setup</span><a href={import.meta.env.BASE_URL}>Open workspace</a></header>
     <main className="studyPage" lang="de"><p className="studyEyebrow">Am Seminarrechner vorbereiten</p><h1>Sortierprojekt öffnen</h1>
@@ -5120,8 +4542,7 @@ export default function App() {
       <p>Danach öffnet sich die Einführung. Mit <strong>Start sorting</strong> beginnt die Übung; dann kann die Gruppe selbstständig weiterarbeiten.</p>
       <p className="hint">Die Daten bleiben in diesem Browser. Am Ende sichert die Gruppe ihre Ergebnisse mit Export study.</p>
       <button className="btn studyPrimary" disabled={isProjectBusy} onClick={handleImportProject}><Upload />Import project</button>
-      <input ref={projectImportInputRef} data-testid="project-import-input" type="file" className="srOnly" aria-hidden="true" tabIndex={-1} accept=".zip,.sortboard.zip,application/zip"
-        onChange={e => { const file = e.currentTarget.files?.[0]; if (file) handleImportProjectFile(file); e.currentTarget.value = ''; }} />
+      {projectImportInput}
       {projectStatus ? <p className="studyStatus" role={/failed|could not/i.test(projectStatus) ? 'alert' : 'status'}>{projectStatus}</p> : null}
     </main>
   </div></div>;
@@ -5157,22 +4578,7 @@ export default function App() {
             onClose={() => setShowDemoProjects(false)} onImport={importProjectArchive} />
         </React.Suspense>
       ) : null}
-      {!handoff && <input
-        ref={projectImportInputRef}
-        data-testid="project-import-input"
-        className="srOnly"
-        aria-hidden="true"
-        tabIndex={-1}
-        type="file"
-        accept=".zip,.sortboard.zip,application/zip"
-        onChange={(e) => {
-          const file = e.currentTarget.files?.[0];
-          if (file) {
-            handleImportProjectFile(file);
-          }
-          e.currentTarget.value = '';
-        }}
-      />}
+      {!handoff && projectImportInput}
       {guidedStudy && !showStudyWorkspace && mode === 'end' ? <header className="studyHeader"><button className="btn btn--ghost" onClick={returnToSetupFromReplay}><ArrowLeft />Back to study</button><strong>{replayRecording?.studyRound?.title}</strong></header> : mode !== 'sort' ? <header className="appHeader">
         <span className="appHeader__brand"><PanelsTopLeft /><span>SortBoard</span></span>
         <ProjectMenu name={activeProject?.name || 'No project yet'} disabled={projectInteractionDisabled}>
@@ -5194,7 +4600,7 @@ export default function App() {
         </div>
       </header> : null}
       {mode === 'setup' ? (
-        <div className="layout layout--setupThreePane">
+        <div className="layout layout--setupThreePane" {...(isProjectBusy ? { inert: '' } : {})}>
           <aside className="panel">
             <div className="panel__demos"><button className="btn btn--ghost" type="button" disabled={projectInteractionDisabled} onClick={() => setShowDemoProjects(true)}><FolderOpen />Demo projects<ArrowRight /></button></div>
             {resumable && <div className="panel__top">
@@ -5203,10 +4609,6 @@ export default function App() {
               <button className="btn" disabled={!canStartSorting}
                 onClick={() => startSortingWorkflow(resumable)}>Resume sorting</button>
             </div>}
-            {sortingSetupIssue && <div className="panel__top">
-              <div className="actionHint" id="sorting-setup-issue" role="status">{sortingSetupIssue}</div>
-            </div>}
-
             <div className="panel__section">
               <div className="sectionTitle">Cards<span className="sectionCount">{cards.length}</span></div>
 
@@ -5261,36 +4663,18 @@ export default function App() {
               </>}
             </div>
 
+            {sortingSetupIssue && <div className="panel__top">
+              <div className="actionHint" id="sorting-setup-issue" role="status">{sortingSetupIssue}</div>
+            </div>}
+
             <div className="panel__section">
               <div className="sectionTitle">Sort type</div>
               <div className="segmented segmented--sortTypes" role="group" aria-label="Sort type">
-                <button
-                  type="button"
-                  className={`segmented__btn ${sortConfig.type === 'open' ? 'isActive' : ''}`}
-                  aria-pressed={sortConfig.type === 'open'}
-                  disabled={materialLocked}
-                  onClick={() => setSortType('open')}
-                >
-                  Open sort
-                </button>
-                <button
-                  type="button"
-                  className={`segmented__btn ${sortConfig.type === 'closed' ? 'isActive' : ''}`}
-                  aria-pressed={sortConfig.type === 'closed'}
-                  disabled={materialLocked}
-                  onClick={() => setSortType('closed')}
-                >
-                  Closed sort
-                </button>
-                <button
-                  type="button"
-                  className={`segmented__btn ${sortConfig.type === 'qsort' ? 'isActive' : ''}`}
-                  aria-pressed={sortConfig.type === 'qsort'}
-                  disabled={materialLocked}
-                  onClick={() => setSortType('qsort')}
-                >
-                  Q-Sort
-                </button>
+                {([['open', 'Open sort'], ['closed', 'Closed sort'], ['qsort', 'Q-Sort']] as const).map(([type, label]) => (
+                  <button type="button" key={type} className={`segmented__btn ${sortConfig.type === type ? 'isActive' : ''}`}
+                    aria-pressed={sortConfig.type === type} disabled={materialLocked || projectInteractionDisabled}
+                    onClick={() => setSortType(type)}>{label}</button>
+                ))}
               </div>
               <div className="sortTypeDescription">{sortTypeDescription(sortConfig.type)}</div>
               {sortConfig.type === 'qsort' ? <div className="qSortDesignSummary">
@@ -5300,55 +4684,25 @@ export default function App() {
 
               {sortConfig.type === 'open' ? (
                 <div className="toggleSettingGroup">
-                  <div className="toggleSetting">
-                    <div className="toggleSetting__copy">
-                      <label className="toggleSetting__label" htmlFor="allow-stacks-switch">
-                        Allow stacks
-                      </label>
-                      <div className="toggleSetting__help" id="allow-stacks-help">
-                        Drop cards together to group them. Turning this off separates existing stacks.
+                  {[
+                    { id: 'allow-stacks', label: 'Allow stacks', checked: stacksEnabled, change: handleStacksEnabledChange,
+                      help: 'Drop cards together to group them. Turning this off separates existing stacks.' },
+                    { id: 'allow-board-zoom', label: 'Allow board zoom', checked: zoomEnabled, change: handleZoomEnabledChange,
+                      help: 'Let participants change the board zoom.' },
+                  ].map(({ id, label, checked, change, help }) => (
+                    <div className="toggleSetting" key={id}>
+                      <div className="toggleSetting__copy">
+                        <label className="toggleSetting__label" htmlFor={id + '-switch'}>{label}</label>
+                        <div className="toggleSetting__help" id={id + '-help'}>{help}</div>
                       </div>
-                    </div>
-                    <label className="toggleSwitch">
-                      <input
-                        id="allow-stacks-switch"
-                        type="checkbox"
-                        role="switch"
-                        checked={stacksEnabled}
-                        disabled={projectInteractionDisabled}
-                        aria-describedby="allow-stacks-help"
-                        onChange={(event) => handleStacksEnabledChange(event.currentTarget.checked)}
-                      />
-                      <span className="toggleSwitch__track" aria-hidden>
-                        <span className="toggleSwitch__thumb" />
-                      </span>
-                    </label>
-                  </div>
-
-                  <div className="toggleSetting">
-                    <div className="toggleSetting__copy">
-                      <label className="toggleSetting__label" htmlFor="allow-board-zoom-switch">
-                        Allow board zoom
+                      <label className="toggleSwitch">
+                        <input id={id + '-switch'} type="checkbox" role="switch" checked={checked}
+                          disabled={projectInteractionDisabled} aria-describedby={id + '-help'}
+                          onChange={event => change(event.currentTarget.checked)} />
+                        <span className="toggleSwitch__track" aria-hidden><span className="toggleSwitch__thumb" /></span>
                       </label>
-                      <div className="toggleSetting__help" id="allow-board-zoom-help">
-                        Let participants change the board zoom.
-                      </div>
                     </div>
-                    <label className="toggleSwitch">
-                      <input
-                        id="allow-board-zoom-switch"
-                        type="checkbox"
-                        role="switch"
-                        checked={zoomEnabled}
-                        disabled={projectInteractionDisabled}
-                        aria-describedby="allow-board-zoom-help"
-                        onChange={(event) => handleZoomEnabledChange(event.currentTarget.checked)}
-                      />
-                      <span className="toggleSwitch__track" aria-hidden>
-                        <span className="toggleSwitch__thumb" />
-                      </span>
-                    </label>
-                  </div>
+                  ))}
                 </div>
               ) : null}
 
@@ -5414,30 +4768,11 @@ export default function App() {
               <div className="layoutModeControl">
                 <div className="layoutModeControl__label">Layout</div>
                 <div className="segmented segmented--compact segmented--layoutModes" role="group" aria-label="Card proportions">
-                  <button
-                    type="button"
-                    className={`segmented__btn ${cardLayoutMode === 'as-is' ? 'isActive' : ''}`}
-                    aria-pressed={cardLayoutMode === 'as-is'}
-                    onClick={() => setLayoutMode('as-is')}
-                  >
-                    Original ratio
-                  </button>
-                  <button
-                    type="button"
-                    className={`segmented__btn ${cardLayoutMode === 'fixed-16-9' ? 'isActive' : ''}`}
-                    aria-pressed={cardLayoutMode === 'fixed-16-9'}
-                    onClick={() => setLayoutMode('fixed-16-9')}
-                  >
-                    Fixed 16:9
-                  </button>
-                  <button
-                    type="button"
-                    className={`segmented__btn ${cardLayoutMode === 'fixed-9-16' ? 'isActive' : ''}`}
-                    aria-pressed={cardLayoutMode === 'fixed-9-16'}
-                    onClick={() => setLayoutMode('fixed-9-16')}
-                  >
-                    Fixed 9:16
-                  </button>
+                  {([['as-is', 'Original ratio'], ['fixed-16-9', 'Fixed 16:9'], ['fixed-9-16', 'Fixed 9:16']] as const)
+                    .map(([layout, label]) => (
+                      <button key={layout} type="button" className={`segmented__btn ${cardLayoutMode === layout ? 'isActive' : ''}`}
+                        aria-pressed={cardLayoutMode === layout} onClick={() => setLayoutMode(layout)}>{label}</button>
+                    ))}
                 </div>
               </div>
               {sortConfig.type === 'open' ? (
@@ -5468,35 +4803,16 @@ export default function App() {
               key={`${activeProjectId}:setup`}
               mode={mode}
               studyPrompt={guidedStudy ? { text: guidedStudy.rounds[0].prompt, language: guidedStudy.taskLanguage || 'en', scale: studyCopy(guidedStudy).scale } : undefined}
-              sortConfig={sortConfig}
-              cards={hasWidgetWorkflow ? stageVisibleCards : cards}
-              stackBadges={stackBadges}
-              onRenameStack={isProjectBusy ? undefined : handleRenameStack}
-              stackDropPreview={stackDropPreview}
-              surfaceScene={boardSurfaceScene}
-              baseCardWidth={cardWidth}
-              cardLayoutMode={cardLayoutMode}
+              {...liveBoardProps}
               selectedCardIds={selectedCardIds}
               worldSize={sortConfig.type === 'open' ? boardViewport : undefined}
               panEnabled={sortConfig.type === 'open'}
-              boardRef={boardRef}
-              dragEnabled={boardDragEnabled}
-              onBringToFront={bringToFront}
-              onMoveEnd={handleMoveEnd}
               onResizeStart={startCardResize}
               onSelectCard={handleSelectCard}
               onSelectStack={handleSelectStack}
               onSelectWidget={handleSelectWidget}
-              onStackDragStart={handleStackDragStart}
-              onStackDragMove={handleStackDragMove}
-              onStackDragEnd={handleStackDragEnd}
-              onWidgetDragStart={handleWidgetDragStart}
-              onWidgetResizeStart={handleWidgetResizeStart}
               onClearSelection={handleClearSelection}
               onLassoSelect={handleLassoSelect}
-              onDragTraceStart={handleDragTraceStart}
-              onDragTraceSample={handleDragTraceSample}
-              onOpenPreview={openMediaPreview}
               onFilesAdded={addLocalMedia}
             />
             {showSetupDetailsDrawer ? <>
@@ -5536,9 +4852,8 @@ export default function App() {
             </button>
             <div className="sortBar__identity">
               <span className="sortProjectName" title={activeProject?.name}>{activeProject?.name}</span>
-              {hasWidgetWorkflow && isCurrentWorkflowStageComplete
-                ? <span className="sortReady" data-testid="sort-completion" role="status">{sortCompletionMessage}</span>
-                : showSortStagePill ? <span className="sortBar__stage">{activeSortStageLabel}</span> : null}
+              {hasWidgetWorkflow && canEndSorting &&
+                <span className="sortReady" data-testid="sort-completion" role="status">All cards placed.</span>}
             </div>
             {activeProject?.instructions ? (
               <details className="projectInstructions projectInstructions--sort"><summary><BookOpen />Instructions</summary><p>{activeProject.instructions}</p></details>
@@ -5557,8 +4872,8 @@ export default function App() {
             <button className="btn btn--tiny sortBar__finish" type="button"
               disabled={isProjectBusy || isReplaying || fullscreen.pending || !canEndSorting}
               title={sortCompletionHint || undefined} aria-describedby={sortCompletionHint ? 'sort-completion-hint' : undefined}
-              onClick={sortConfig.type === 'qsort' && hasNextWorkflowStage ? handleAdvanceSortStage : endSorting}>
-              {sortConfig.type === 'qsort' && hasNextWorkflowStage ? 'Continue to Q-Sort' : 'Finish sorting'}<ArrowRight />
+              onClick={endSorting}>
+              Finish sorting<ArrowRight />
             </button>
             {sortCompletionHint ? <span className="srOnly" id="sort-completion-hint">{sortCompletionHint}</span> : null}
             {fullscreen.message ? <span className="fullscreenStatus" role="status">{fullscreen.message}</span> : null}
@@ -5571,30 +4886,12 @@ export default function App() {
               key={`${activeProjectId}:sort:${recordingId}`}
               mode={mode}
               studyPrompt={guidedStudy && recordingSession?.studyRound ? { text: recordingSession.studyRound.prompt, language: (recordingSession.studyRound.design || guidedStudy).taskLanguage || 'en', scale: studyCopy(recordingSession.studyRound.design || guidedStudy).scale } : undefined}
-              sortConfig={sortConfig}
-              cards={hasWidgetWorkflow ? stageVisibleCards : cards}
-              stackBadges={stackBadges}
-              onRenameStack={isProjectBusy ? undefined : handleRenameStack}
-              stackDropPreview={stackDropPreview}
-              surfaceScene={boardSurfaceScene}
-              baseCardWidth={cardWidth}
-              cardLayoutMode={cardLayoutMode}
-              boardRef={boardRef}
-              dragEnabled={boardDragEnabled}
+              {...liveBoardProps}
               worldSize={sortWorldSize}
               viewScale={sortWorldSize ? sortViewScale : 1}
               initialViewCenter={sortWorldSize ? resumeCenterRef.current : undefined}
               panEnabled={!!sortWorldSize}
               onViewChange={sortWorldSize ? handleSortBoardViewChange : undefined}
-              onBringToFront={bringToFront}
-              onMoveEnd={handleMoveEnd}
-              onStackDragStart={handleStackDragStart}
-              onStackDragMove={handleStackDragMove}
-              onStackDragEnd={handleStackDragEnd}
-              onDragTraceStart={handleDragTraceStart}
-              onDragTraceSample={handleDragTraceSample}
-              onOpenPreview={openMediaPreview}
-              onFilesAdded={addLocalMedia}
             />
             {sortWorldSize && zoomEnabled ? (
               <div className="sortZoomDock">
@@ -5615,12 +4912,12 @@ export default function App() {
           </div>}
 
           <main className="main main--replay">
-            {!replayRecording ? <section className="recordingsEmpty"><h2>No recordings yet</h2><p>Finish a sort to create a replay.</p><button className="btn" onClick={returnToSetupFromReplay}>Prepare a sort</button></section> : <section className="replayStage">
+            {!replayRecording || !replayIndex ? <section className="recordingsEmpty"><h2>No recordings yet</h2><p>Finish a sort to create a replay.</p><button className="btn" onClick={returnToSetupFromReplay}>Prepare a sort</button></section> : <section className="replayStage">
               <div className="replayPresentation" ref={replayFullscreenRef}>
                 <div className="replayPlayback">
                   {isReplaying ? <button className="btn" onClick={pauseReplay}><Pause />Pause</button> : <button className="btn" disabled={!hasReplayActivity} onClick={startReplay}><Play />Play recording</button>}
-                  <button className="btn btn--ghost btn--tiny" disabled={!replayRecording} onClick={stopReplay}><SkipBack />Go to start</button>
-                  <button className="btn btn--ghost btn--tiny" disabled={!replayIndex} onClick={() => { pauseReplay(); if (replayIndex) setReplayTimeMs(replayIndex.durationMs); }}><CheckCheck />Show result</button>
+                  <button className="btn btn--ghost btn--tiny" onClick={stopReplay}><SkipBack />Go to start</button>
+                  <button className="btn btn--ghost btn--tiny" onClick={() => { pauseReplay(); setReplayTimeMs(replayIndex.durationMs); }}><CheckCheck />Show result</button>
                   <span className="replayPlayback__state">{isReplaying ? 'Playing' : replayIndex && replayTimeMs >= replayIndex.durationMs ? 'Result' : 'Paused'}</span>
                   <ProjectMenu name="View" label="View" disabled={!replayRecording}>
                 <div className="replayViewOptions">
@@ -5700,7 +4997,6 @@ export default function App() {
                     </button>
                 </div>
               <div className="replayTimelineBar">
-                {replayRecording && replayIndex ? (
                   <ReplayTimeline
                     recordingSession={replayRecording}
                     durationMs={replayIndex.durationMs}
@@ -5711,9 +5007,6 @@ export default function App() {
                       setReplayTimeMs(t);
                     }}
                   />
-                ) : (
-                  <div className="hint">This session has no recorded actions.</div>
-                )}
 
                 <div className="replayTimeLabel">{formatTimeMs(replayTimeMs)}</div>
               </div>
@@ -5723,7 +5016,7 @@ export default function App() {
                   {replayWindowChanged && !replayResizeWarningDismissed ? (
                     <div className="replayResizeWarning" role="alert">
                       <span>
-                        Replay fitted to the resized window.
+                        {replayPresentationMode === 'fit' ? 'Replay fitted to the resized window.' : 'Window resized. Replay remains at actual size.'}
                       </span>
                       <button
                         type="button"
@@ -5758,7 +5051,6 @@ export default function App() {
                         <Board
                           mode="end"
                           studyPrompt={replayRecording?.studyRound ? { text: replayRecording.studyRound.prompt, language: (replayRecording.studyRound.design || activeProject?.study)?.taskLanguage || 'en', scale: studyCopy(replayRecording.studyRound.design || activeProject?.study || {}).scale } : undefined}
-                          sortConfig={replayRecording?.sortConfig || sortConfig}
                           cards={replayVisibleCards}
                           stackBadges={replayStackBadges}
                           surfaceScene={replaySurfaceScene}
@@ -5776,7 +5068,6 @@ export default function App() {
                           }
                           onBringToFront={ignoreReplayInteraction}
                           onMoveEnd={ignoreReplayInteraction}
-                          onFilesAdded={ignoreReplayInteraction}
                           onOpenPreview={openMediaPreview}
                         />
                       </div>
@@ -5802,10 +5093,7 @@ export default function App() {
                 <div className="sectionTitle">Sessions</div>
               </div>
               <div className="replaySessionList" data-testid="replay-sessions">
-                {sessions.length === 0 ? (
-                  <div className="hint">Finish a sort to create a replay.</div>
-                ) : (
-                  sessions.map((s) => (
+                {sessions.map((s) => (
                     <button
                       key={s.id}
                       type="button"
@@ -5822,8 +5110,7 @@ export default function App() {
                           : ''}
                       </span>
                     </button>
-                  ))
-                )}
+                ))}
               </div>
             </aside> : null}
           </main>

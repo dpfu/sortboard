@@ -1,67 +1,48 @@
 /** @vitest-environment jsdom */
-import 'fake-indexeddb/auto';
-import { seedTestProject } from './testFixtures/project';
-import * as React from 'react';
+import { setupAppTests, renderAppReady } from './testFixtures/app';
+import type { PersistedBoardV1, PersistedSessionV1 } from './persist';
 import JSZip from 'jszip';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const putBoardHooks = vi.hoisted(() => ({
-  before: null as null | ((board: any) => void | Promise<void>),
-  after: null as null | ((board: any) => void | Promise<void>),
+  before: null as null | ((board: PersistedBoardV1) => void | Promise<void>),
+  after: null as null | ((board: PersistedBoardV1) => void | Promise<void>),
 }));
 const putSessionHooks = vi.hoisted(() => ({
-  before: null as null | ((session: any) => void | Promise<void>),
-  after: null as null | ((session: any) => void | Promise<void>),
+  before: null as null | ((session: PersistedSessionV1) => void | Promise<void>),
+  after: null as null | ((session: PersistedSessionV1) => void | Promise<void>),
 }));
 
 vi.mock('./persist', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./persist')>();
   return {
     ...actual,
-    persistPutBoard: async (board: Parameters<typeof actual.persistPutBoard>[0]) => {
+    persistPutBoard: async (...args: Parameters<typeof actual.persistPutBoard>) => {
+      const [board] = args;
       await putBoardHooks.before?.(board);
-      await actual.persistPutBoard(board);
+      await actual.persistPutBoard(...args);
       await putBoardHooks.after?.(board);
     },
     persistPutSession: async (session: Parameters<typeof actual.persistPutSession>[0]) => {
       await putSessionHooks.before?.(session);
-      await actual.persistPutSession(session);
-      await putSessionHooks.after?.(session);
+      try {
+        await actual.persistPutSession(session);
+      } finally {
+        await putSessionHooks.after?.(session);
+      }
     },
   };
 });
 
-vi.mock('framer-motion', () => {
-  return {
-    motion: {
-      div: React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>((props, ref) =>
-        React.createElement('div', { ...props, ref })
-      ),
-    },
-    useMotionValue: () => ({ set: () => undefined }),
-    useSpring: (value: unknown) => value,
-    useReducedMotion: () => false,
-    useDragControls: () => ({ start: () => undefined }),
-  };
-});
+vi.mock('framer-motion');
 
 let observedBoardWidth = 1200;
 let observedBoardHeight = 800;
 
-async function renderAppReady() {
-  const { default: App } = await import('./App');
-  const view = render(<App />);
-  await waitFor(() => {
-    const button = screen.getByRole('button', { name: 'Start sorting' }) as HTMLButtonElement;
-    if (button.disabled) throw new Error('start sorting still disabled');
-  }, { timeout: 5000 });
-  return view;
-}
-
-function boardCardName(board: { cards: Array<{ meta?: { name?: string } }> }, cardId: string) {
-  return board.cards.find((card: any) => card.id === cardId)?.meta?.name;
+function boardCardName(board: { cards: Array<{ id: string; meta?: { name?: string } }> }, cardId: string) {
+  return board.cards.find((card) => card.id === cardId)?.meta?.name;
 }
 
 function firstCardIdentity(container: HTMLElement) {
@@ -73,52 +54,10 @@ function firstCardIdentity(container: HTMLElement) {
 }
 
 describe('App pending persistence', () => {
-  beforeAll(() => {
-    class MockResizeObserver {
-      callback: ResizeObserverCallback;
-
-      constructor(callback: ResizeObserverCallback) {
-        this.callback = callback;
-      }
-
-      observe() {
-        this.callback(
-          [{ contentRect: { width: observedBoardWidth, height: observedBoardHeight } } as ResizeObserverEntry],
-          this as unknown as ResizeObserver
-        );
-      }
-
-      unobserve() {}
-
-      disconnect() {}
-    }
-
-    (globalThis as any).ResizeObserver = MockResizeObserver;
-    if (!URL.createObjectURL) {
-      (URL as any).createObjectURL = vi.fn(() => `blob:test-${Math.random()}`);
-    }
-    if (!URL.revokeObjectURL) {
-      (URL as any).revokeObjectURL = vi.fn();
-    }
-  });
-
-  beforeEach(async () => {
+  setupAppTests({ size: () => ({ width: observedBoardWidth, height: observedBoardHeight }) });
+  beforeEach(() => {
     observedBoardWidth = 1200;
     observedBoardHeight = 800;
-    putBoardHooks.before = null;
-    putBoardHooks.after = null;
-    putSessionHooks.before = null;
-    putSessionHooks.after = null;
-    const persist = await import('./persist');
-    await persist.persistDeleteAll();
-    await seedTestProject();
-    vi.restoreAllMocks();
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-      const blob = new Blob(['demo'], { type: 'image/svg+xml' });
-      return new Response(blob, { status: 200 });
-    });
-    vi.spyOn(console, 'info').mockImplementation(() => undefined);
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
   });
 
   afterEach(() => {
@@ -126,7 +65,6 @@ describe('App pending persistence', () => {
     putBoardHooks.after = null;
     putSessionHooks.before = null;
     putSessionHooks.after = null;
-    cleanup();
   });
 
   it('flushes the outgoing board to its own id before creating and switching projects', async () => {
@@ -173,6 +111,11 @@ describe('App pending persistence', () => {
 
     const board = await persist.persistGetBoard(projectId!);
     expect(boardCardName(board!, cardId)).toBe('Sorting start snapshot');
+    await waitFor(async () => {
+      const sessions = await persist.persistListSessions(projectId!);
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].recording.cardsAtStart.find(c => c.id === cardId)?.meta.name).toBe('Sorting start snapshot');
+    });
   });
 
   it('keeps the finish marker when pagehide interrupts a pending save', async () => {
@@ -203,7 +146,12 @@ describe('App pending persistence', () => {
     const { card, cardId, testId } = firstCardIdentity(firstView.container);
 
     await userEvent.click(card);
+    const writes: string[] = [];
+    putBoardHooks.before = board => {
+      writes.push(board.cards.find(entry => entry.id === cardId)?.meta?.notes ?? '');
+    };
     fireEvent.change(screen.getByLabelText('Notes'), { target: { value: 'Survives immediate reload' } });
+    expect(writes.at(-1)).toBe('Survives immediate reload');
     window.dispatchEvent(new Event('pagehide'));
     firstView.unmount();
 
@@ -225,9 +173,13 @@ describe('App pending persistence', () => {
     const { card, cardId, testId } = firstCardIdentity(firstView.container);
     await userEvent.click(card);
 
+    const writes: string[] = [];
+    putBoardHooks.before = board => { writes.push(boardCardName(board, cardId) ?? ''); };
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Older in-flight snapshot' } });
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Survives immediate reload' } });
+    writes.length = 0;
     window.dispatchEvent(new Event('pagehide'));
+    expect(writes).toContain('Survives immediate reload');
     firstView.unmount();
     await waitFor(async () => {
       const board = await persist.persistGetBoard(projectId!);
@@ -290,23 +242,22 @@ describe('App pending persistence', () => {
       if (name === 'Latest snapshot') markLatestFinished();
     };
 
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Stale snapshot' } });
-    await staleStarted;
-    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Latest snapshot' } });
-    await userEvent.click(screen.getByRole('button', { name: 'Project menu' }));
-    await userEvent.click(screen.getByRole('button', { name: 'Export' }));
-
-    const latestStartedBeforeRelease = await Promise.race([
-      latestStarted.then(() => true),
-      new Promise<false>((resolve) => window.setTimeout(() => resolve(false), 50)),
-    ]);
-    releaseLatest();
-    if (latestStartedBeforeRelease) await latestFinished;
-    releaseStale();
+    try {
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Stale snapshot' } });
+      await staleStarted;
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Latest snapshot' } });
+      await userEvent.click(screen.getByRole('button', { name: 'Project menu' }));
+      await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+      await latestStarted;
+      releaseLatest();
+      await latestFinished;
+    } finally {
+      releaseLatest();
+      releaseStale();
+    }
     await staleFinished;
 
     await waitFor(() => expect(exportedZip).toBeTruthy());
-    await latestFinished;
     const finalBoard = await persist.persistGetBoard(projectId!);
     expect(boardCardName(finalBoard!, cardId)).toBe('Latest snapshot');
 
@@ -332,14 +283,14 @@ describe('App pending persistence', () => {
     const finished = new Promise<void>(resolve => { oldFinished = resolve; });
     let blocked = false;
     putSessionHooks.before = async (session) => {
-      if (!blocked && session.recording.cameraTrack.at(-1).viewportW === 1301) {
+      if (!blocked && session.recording.cameraTrack?.at(-1)?.viewportW === 1301) {
         blocked = true;
         oldStarted();
         await gate;
       }
     };
     putSessionHooks.after = session => {
-      if (session.recording.cameraTrack.at(-1).viewportW === 1301) oldFinished();
+      if (session.recording.cameraTrack?.at(-1)?.viewportW === 1301) oldFinished();
     };
 
     const width = window.innerWidth;

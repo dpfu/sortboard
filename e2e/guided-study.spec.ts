@@ -1,9 +1,8 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import fs from 'node:fs/promises';
 import JSZip from 'jszip';
 import { testStudy, testStudyArchive } from '../src/testFixtures/study';
-import { studyScores } from '../src/study/model';
-import { dragMouseFromTo, resetAppState, openFreshApp } from './helpers/app';
+import { activeProjectId, dragMouseFromTo, exportProjectZip, openFreshApp, resetAppState } from './helpers/app';
 
 async function loadStudy(page: Page, archive?: Buffer) {
   await resetAppState(page); await page.goto('/');
@@ -24,20 +23,45 @@ async function storedStudy(page: Page) {
     finally { db.close(); }
   });
 }
+
+async function dragTo(page: Page, card: Locator, target: Locator) {
+  await card.scrollIntoViewIfNeeded();
+  await target.scrollIntoViewIfNeeded();
+  const a = await card.boundingBox();
+  const b = await target.boundingBox();
+  if (!a || !b) throw new Error('Missing card or target');
+  await dragMouseFromTo(page, { x: a.x + a.width / 2, y: a.y + a.height / 2 },
+    { x: b.x + b.width / 2, y: b.y + b.height / 2 });
+}
+
+async function exportStudy(page: Page, file: string) {
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export study', exact: true }).click();
+  await (await downloading).saveAs(file);
+  return file;
+}
+
+async function expectStudyImages(page: Page) {
+  const images = page.locator('[data-testid^="card-"] img');
+  await expect(images).toHaveCount(12);
+  await images.evaluateAll(nodes => Promise.all(nodes.map(n => (n as HTMLImageElement).decode())));
+}
+
 async function rankAll(page: Page, drag: boolean, count = 12) {
   await expect(page.locator('.layout--sort')).toBeVisible();
   await expect(page.locator('[data-testid^="card-"]')).toHaveCount(count);
   const remaining = () => page.locator('[data-testid^="qsort-lane-"] .boardSurface__count').evaluateAll(nodes => nodes.reduce((sum, n) => sum + Number(n.textContent), 0));
   const ids = await page.locator('[data-testid^="card-"]').evaluateAll(ns => ns.map(n => n.getAttribute('data-testid')!));
+  const placements = new Map<string, number>();
   for (const id of ids) {
     const card = page.getByTestId(id);
     if (drag) {
-      await card.scrollIntoViewIfNeeded();
       const slot = page.locator('.widgetBucket__slot:not(.is-occupied)').first();
-      await slot.scrollIntoViewIfNeeded();
-      const a = await card.boundingBox(); const b = await slot.boundingBox();
-      expect(a).toBeTruthy(); expect(b).toBeTruthy();
-      await dragMouseFromTo(page, { x: a!.x + a!.width / 2, y: a!.y + a!.height / 2 }, { x: b!.x + b!.width / 2, y: b!.y + b!.height / 2 });
+      const column = await slot.evaluate(el =>
+        [...document.querySelectorAll('.widgetBucket')].findIndex(bucket => bucket.contains(el)));
+      expect(column).toBeGreaterThanOrEqual(0);
+      placements.set(id.slice('card-'.length), column);
+      await dragTo(page, card, slot);
     } else {
       await card.focus();
       for (const direction of ['ArrowDown', 'ArrowRight', 'ArrowLeft', 'ArrowUp']) {
@@ -49,6 +73,7 @@ async function rankAll(page: Page, drag: boolean, count = 12) {
     }
     await expect.poll(remaining).toBe(count - ids.indexOf(id) - 1);
   }
+  return placements;
 }
 
 test('@smoke keeps Q-Sort places fixed when adding, removing and replacing images', async ({ page }) => {
@@ -59,13 +84,7 @@ test('@smoke keeps Q-Sort places fixed when adding, removing and replacing image
   const ids = await page.locator('[data-testid^="card-"]').evaluateAll(nodes => nodes.slice(0, 5).map(node => node.getAttribute('data-testid')!));
   const column = page.locator('[data-testid^="qsort-bucket-"]').nth(3);
   const drop = async (id: string, slot: number) => {
-    const card = page.getByTestId(id);
-    await card.scrollIntoViewIfNeeded();
-    const target = column.locator('.widgetBucket__slot').nth(slot);
-    await target.scrollIntoViewIfNeeded();
-    const a = await card.boundingBox(); const b = await target.boundingBox();
-    expect(a).toBeTruthy(); expect(b).toBeTruthy();
-    await dragMouseFromTo(page, { x:a!.x + a!.width / 2, y:a!.y + a!.height / 2 }, { x:b!.x + b!.width / 2, y:b!.y + b!.height / 2 });
+    await dragTo(page, page.getByTestId(id), column.locator('.widgetBucket__slot').nth(slot));
   };
   for (let i = 0; i < 3; i++) {
     await drop(ids[i], i);
@@ -92,9 +111,12 @@ test('@smoke keeps Q-Sort places fixed when adding, removing and replacing image
     const card = await page.getByTestId(ids[1]).boundingBox();
     return !!card && Math.abs(card.y - before[1]!.y) < 1;
   }).toBe(true);
-  expect((await storedStudy(page)).sessions[0].recording.segments).toEqual(saved.segments);
-  await expect.poll(async () => (await storedStudy(page)).sessions[0].recording.events?.some((event: any) =>
-    event.type === 'drop-rejected' && event.path.length > 1 && event.cardId === ids[1].slice(5))).toBe(true);
+  await expect.poll(async () => {
+    const { events, segments } = (await storedStudy(page)).sessions[0].recording;
+    const rejected = events?.some((event: any) => event.type === 'drop-rejected'
+      && event.path.length > 1 && event.cardId === ids[1].slice(5));
+    return rejected ? segments : null;
+  }).toEqual(saved.segments);
   const fixedIds = [ids[0], ids[2], ids[3]];
   const fixedPositions = await Promise.all(fixedIds.map(id => page.getByTestId(id).boundingBox()));
   const remove = async (id: string) => {
@@ -203,12 +225,7 @@ test('authors three rounds with optional pre-sort and resumes the ranking stage 
     await expect(page.getByRole('button', { name: 'Continue to Q-Sort', exact: true })).toBeVisible();
     const ids = await page.locator('[data-testid^="card-"]').evaluateAll(nodes => nodes.map(n => n.getAttribute('data-testid')!));
     for (const [i, id] of ids.entries()) {
-      const card = page.getByTestId(id);
-      await card.scrollIntoViewIfNeeded();
-      const target = page.locator('[data-testid^="surface-sink-"]').nth(i % 2);
-      await target.scrollIntoViewIfNeeded();
-      const a = await card.boundingBox(); const b = await target.boundingBox();
-      await dragMouseFromTo(page, {x:a!.x+a!.width/2,y:a!.y+a!.height/2}, {x:b!.x+b!.width/2,y:b!.y+b!.height/2});
+      await dragTo(page, page.getByTestId(id), page.locator('[data-testid^="surface-sink-"]').nth(i % 2));
     }
     await page.getByRole('button', { name: 'Continue to Q-Sort', exact: true }).click();
     await expect(page.locator('.boardSurface--study')).toHaveCount(1);
@@ -255,10 +272,7 @@ test('creates a Q-Sort from blank with text cards and exports a restorable one-t
   await page.getByRole('button', { name: 'Finish round', exact: true }).click();
   await expect(page.locator('.studyComparePick .cardPreview__text')).toHaveCount(3);
   await expect(page.locator('.studyCompare__hero .cardPreview__text')).toHaveCount(1);
-  const downloading = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Export study', exact: true }).click();
-  const file = info.outputPath('single-task-text.sortboard.zip');
-  await (await downloading).saveAs(file);
+  const file = await exportStudy(page, info.outputPath('single-task-text.sortboard.zip'));
   const zip = await JSZip.loadAsync(await fs.readFile(file));
   const recorded = JSON.parse(await zip.file('sessions.json')!.async('string'))[0].recording;
   expect(recorded.studyRound.design.rounds).toHaveLength(1);
@@ -277,12 +291,12 @@ test('@smoke completes both guided rounds, preserves the first result, replays a
   await page.getByRole('button', { name: 'Start sorting', exact: true }).click();
   await expect(page.locator('[data-testid^="qsort-lane-"]')).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Continue to Q-Sort' })).toHaveCount(0);
-  await expect.poll(() => page.locator('[data-testid^="card-"] img').evaluateAll(ns => ns.every(n => (n as HTMLImageElement).complete && (n as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  await expectStudyImages(page);
   await page.locator('[data-testid^="card-"]').first().dblclick();
   await expect(page.getByTestId('image-preview-dialog')).toBeVisible();
   await page.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Finish round', exact: true })).toBeDisabled();
-  await rankAll(page, true);
+  const firstPlaces = await rankAll(page, true);
   await page.screenshot({ path: info.outputPath('02-first-result.png') });
   await page.getByRole('button', { name: 'Finish round', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'A moment to reflect' })).toBeVisible();
@@ -298,7 +312,7 @@ test('@smoke completes both guided rounds, preserves the first result, replays a
   await page.getByRole('button', { name: 'Continue to round 2', exact: true }).click();
   await expect(page.locator('[data-testid^="qsort-lane-"] .boardSurface__count')).toHaveText('12');
   await expect(page.locator('.studySortPrompt')).toContainText('I can do something');
-  await rankAll(page, true);
+  const secondPlaces = await rankAll(page, true);
   await page.getByRole('button', { name: 'Finish round', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Compare your two perspectives' })).toBeVisible();
   await expect(page.getByRole('textbox')).toHaveCount(0);
@@ -315,12 +329,13 @@ test('@smoke completes both guided rounds, preserves the first result, replays a
   await expect(page.getByRole('button', { name: 'Compare image 05', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Compare image 01', exact: true })).toHaveCount(0);
   const comparisonRecords = (await storedStudy(page)).sessions.map((s: any) => s.recording);
-  const selected = comparisonRecords[0].cardsAtStart.find((c: any) => c.meta.name === '05');
+  const expectedScore = (round: number, id: string) =>
+    testStudy.scale[[firstPlaces, secondPlaces][round].get(id)!].value;
+  const selectedId = 'test-card-5';
   for (const [i, round] of testStudy.rounds.entries()) {
-    const recording = comparisonRecords.find((r: any) => r.studyRound.id === round.id);
-    const score = studyScores(testStudy, recording).get(selected.id)!;
+    const score = expectedScore(i, selectedId);
     const panel = page.locator('.studyCompareRound').nth(i);
-    await expect(panel.locator('.studyCompareTile.is-selected')).toHaveAttribute('data-card-id', selected.id);
+    await expect(panel.locator('.studyCompareTile.is-selected')).toHaveAttribute('data-card-id', selectedId);
     await expect(panel.locator('.studyCompareRound__score')).toHaveText(score > 0 ? `+${score}` : String(score).replace('-', '−'));
     await expect(panel.locator('.studyCompareRound__prompt')).toHaveText(round.prompt);
   }
@@ -331,7 +346,7 @@ test('@smoke completes both guided rounds, preserves the first result, replays a
   await page.getByRole('button', { name: /Replay round 1/ }).click();
   await expect(page.getByRole('button', { name: 'Play recording', exact: true })).toBeEnabled();
   await expect(page.locator('.widgetBucket__meta')).toHaveText(['1 / 1', '1 / 1', '2 / 2', '4 / 4', '2 / 2', '1 / 1', '1 / 1']);
-  await expect.poll(() => page.locator('[data-testid^="card-"] img').evaluateAll(ns => ns.every(n => (n as HTMLImageElement).complete && (n as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  await expectStudyImages(page);
   await page.getByRole('button', { name: 'Play recording', exact: true }).click();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await page.getByRole('button', { name: 'Back to study', exact: true }).click();
@@ -352,9 +367,7 @@ test('@smoke completes both guided rounds, preserves the first result, replays a
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expect(page.getByRole('button', { name: 'Choose images', exact: true })).toBeFocused();
   expect((await storedStudy(page)).sessions.map((s: any) => s.recording)).toEqual(comparisonRecords);
-  const downloading = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Export study', exact: true }).click();
-  const download = await downloading; const file = info.outputPath('completed-study.sortboard.zip'); await download.saveAs(file);
+  const file = await exportStudy(page, info.outputPath('completed-study.sortboard.zip'));
   const zip = await JSZip.loadAsync(await fs.readFile(file));
   const recordings = JSON.parse(await zip.file('sessions.json')!.async('string')).map((s: any) => s.recording);
   expect(recordings).toHaveLength(2);
@@ -367,7 +380,12 @@ test('@smoke completes both guided rounds, preserves the first result, replays a
   const initialOrders = recordings.map((r: any) => r.cardsAtStart.map((c: any) => c.id));
   expect([...initialOrders[0]].sort()).toEqual([...initialOrders[1]].sort()); expect(initialOrders[0]).not.toEqual(initialOrders[1]);
   expect(JSON.parse(await zip.file('assets.json')!.async('string'))).toHaveLength(12);
-  expect((await zip.file('results.csv')!.async('string')).split('\r\n')).toHaveLength(13);
+  const csv = (await zip.file('results.csv')!.async('string')).split('\r\n');
+  expect(csv[0]).toBe('"image_id","image_number","Importance","Ability to act"');
+  expect(csv.slice(1)).toEqual(Array.from({ length: 12 }, (_, i) => {
+    const id = `test-card-${i + 1}`;
+    return `"${id}","${String(i + 1).padStart(2, '0')}","${expectedScore(0, id)}","${expectedScore(1, id)}"`;
+  }));
   expect(zip.file('image-credits.txt')).not.toBeNull();
   expect(zip.file('discussion-notes.txt')).toBeNull();
   await page.reload();
@@ -429,7 +447,7 @@ test('keeps a study round open when saving its completed result fails and safely
   expect((await storedStudy(page)).sessions[0].recording.studyRound.completedAt).toBeTruthy();
 });
 
-test('persists a newly created text card before it becomes visible and survives immediate reload', async ({ page }) => {
+test('preserves a newly created text card across immediate reload', async ({ page }) => {
   await resetAppState(page); await page.goto('/');
   await page.getByRole('button', { name: /Start with a blank project/ }).click();
   await page.getByRole('button', { name: 'Text card', exact: true }).click();
@@ -478,7 +496,7 @@ test('@smoke runs the German seminar study after one project import through comp
   await page.getByRole('button', { name: 'Start sorting', exact: true }).click();
   await expect(page.locator('.studySortPrompt')).toContainText('dass der Klimawandel wichtig ist');
   await expect(page.locator('[data-testid^="card-"]')).toHaveCount(12);
-  await expect.poll(() => page.locator('[data-testid^="card-"] img').evaluateAll(nodes => nodes.every(n => (n as HTMLImageElement).complete && (n as HTMLImageElement).naturalWidth > 0))).toBe(true);
+  await expectStudyImages(page);
   await page.getByRole('button', { name: 'Controls', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('Eine volle Spalte nimmt kein weiteres Bild an');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
@@ -487,6 +505,7 @@ test('@smoke runs the German seminar study after one project import through comp
   await page.getByRole('button', { name: 'Finish round', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Kurz besprechen', exact: true })).toBeVisible();
   await expect(page.getByRole('textbox')).toHaveCount(0);
+  await expect(page.locator('.studyReflection img')).toHaveCount(12);
   await page.locator('.studyReflection img').evaluateAll(async nodes => { await Promise.all(nodes.map(n => (n as HTMLImageElement).decode())); });
   await page.locator('.studyReflection').screenshot({ path: info.outputPath('seminar-02-discussion.png') });
   await page.getByRole('button', { name: 'Replay round 1', exact: true }).click();
@@ -518,10 +537,7 @@ test('@smoke runs the German seminar study after one project import through comp
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Zwei Perspektiven vergleichen', exact: true })).toBeVisible();
   await expect(page.getByRole('textbox')).toHaveCount(0);
-  const downloading = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Export study', exact: true }).click();
-  const file = info.outputPath('seminar-completed.sortboard.zip');
-  await (await downloading).saveAs(file);
+  const file = await exportStudy(page, info.outputPath('seminar-completed.sortboard.zip'));
   await expect(page.locator('.studyExported')).toContainText('Prüft, ob die ZIP-Datei im Downloadordner liegt');
   const zip = await JSZip.loadAsync(await fs.readFile(file));
   const recordings = JSON.parse(await zip.file('sessions.json')!.async('string'));
@@ -576,15 +592,8 @@ test('returning from study replay cannot replace the imported board with another
   await rankAll(page, false);
   await page.getByRole('button', {name:'Finish round'}).click();
   await page.getByRole('button', {name:'Workspace', exact:true}).click();
-  const backup = async (name:string) => {
-    await page.getByRole('button', {name:'Project menu'}).click();
-    const download = page.waitForEvent('download');
-    await page.getByRole('button', {name:'Export',exact:true}).click();
-    const path = info.outputPath(name + '.zip');
-    await (await download).saveAs(path);
-    return path;
-  };
-  const path = await backup('original');
+  const originalId = await activeProjectId(page);
+  const path = await exportProjectZip(page, info.outputDir, 'original.zip');
   const read = async (file:string) => {
     const zip = await JSZip.loadAsync(await fs.readFile(file));
     const json = async (name:string) => JSON.parse(await zip.file(name)!.async('string'));
@@ -596,13 +605,16 @@ test('returning from study replay cannot replace the imported board with another
   };
   const before = await read(path);
   await page.getByTestId('project-import-input').setInputFiles(path);
+  await expect.poll(() => activeProjectId(page)).not.toBe(originalId);
+  const importedId = await activeProjectId(page);
   await page.getByRole('button', {name:'Replay round 1'}).click();
   await page.getByRole('button', {name:'Back to study'}).click();
+  expect(await activeProjectId(page)).toBe(importedId);
   await page.reload();
   await page.getByRole('button', {name:'Workspace', exact:true}).click();
-  expect(await read(await backup('again'))).toEqual(before);
+  expect(await activeProjectId(page)).toBe(importedId);
+  expect(await read(await exportProjectZip(page, info.outputDir, 'again.zip'))).toEqual(before);
 });
-
 
 test('allows just one writer without Web Locks, even on simultaneous open', async ({ context, page }) => {
   await context.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }));
@@ -687,10 +699,15 @@ test('protects participant and review screens across reloads and alternate study
   const download = page.waitForEvent('download');
   await click('Export study');
   const zip = await JSZip.loadAsync(await fs.readFile(await (await download).path()));
-  for (const file of ['sessions.json', 'project.json', 'board.json']) {
-    const json = await zip.file(file)!.async('string');
-    expect(json).not.toContain(returnCode);
-    expect(json).not.toContain('verifier');
+  const files = Object.values(zip.files).filter(file => !file.dir);
+  const metadata = ['manifest.json', 'sessions.json', 'project.json', 'board.json', 'assets.json', 'results.csv', 'image-credits.txt'];
+  const images = files.filter(file => /^assets\/[\w-]+\.svg$/.test(file.name));
+  expect(images).toHaveLength(12);
+  expect(files.map(f => f.name).sort()).toEqual([...metadata, ...images.map(f => f.name)].sort());
+  for (const file of files) {
+    const content = await file.async('string');
+    expect(content).not.toContain(returnCode);
+    expect(content).not.toContain('verifier');
   }
   const recordings = JSON.parse(await zip.file('sessions.json')!.async('string'));
   expect(recordings[0].recording.events.map((e: any) => e.type)).toEqual(['pause', 'resume']);
@@ -762,7 +779,10 @@ test('wraps long tasks and scale labels and preserves the grid through reload an
   await click('Remove round 2');
   await click('Save design');
   const checkGeometry = async () => {
-    await expect(page.getByRole('heading', { name: prompt })).toBeVisible();
+    const heading = page.getByRole('heading', { name: prompt });
+    await expect(heading).toBeVisible();
+    // The setup preview first renders at the default height, then measures wrapped text.
+    await expect.poll(() => heading.evaluate(el => el.clientHeight)).toBeGreaterThan(72);
     await expect(page.locator('.studyBoard__anchor').first()).toHaveText(left);
     await expect(page.locator('.studyBoard__anchor').last()).toHaveText(right);
     const geometry = await page.locator('.boardSurface--study').evaluate(surface => {

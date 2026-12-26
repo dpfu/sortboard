@@ -1,21 +1,26 @@
-import { openProjectMenu } from './helpers/app';
 import fs from 'node:fs';
 import { test, expect } from '@playwright/test';
+import { imageFixturePath } from './helpers/fixtures';
 import {
+  activeBoard,
   cardFromTop,
+  cardPoint,
   cards,
   dragMouseFromTo,
+  expectCardNear,
   exportProjectZip,
   gotoApp,
   handleDialog,
   importProjectZip,
   openFreshApp,
+  openProjectMenu,
+  pointDistance,
   resetAppState,
   selectedProjectName,
+  testIdOf,
   uploadMedia,
   waitForAppReady,
 } from './helpers/app';
-import { imageFixturePath } from './helpers/fixtures';
 
 const imageFixturePayload = {
   name: 'tiny-image.png',
@@ -32,7 +37,8 @@ test('@smoke persists card metadata across reload', async ({ page }) => {
   await selectedCard.click();
   await page.getByLabel('Name').fill('Smoke Card');
   await page.getByLabel('Notes').fill('Persisted note');
-  await page.waitForTimeout(700);
+  await expect.poll(async () => (await activeBoard(page))?.cards.find(c => 'card-' + c.id === selectedCardTestId)?.meta)
+    .toMatchObject({ name: 'Smoke Card', notes: 'Persisted note' });
 
   await page.reload();
   await waitForAppReady(page);
@@ -49,10 +55,10 @@ test('@smoke uploads an image and replays a recorded sort', async ({ page }) => 
   await uploadMedia(page, imageFixturePayload);
   await expect(cards(page)).toHaveCount(beforeCount + 1);
   await expect(cards(page).last().locator('img.cardPreview__img')).toBeVisible();
+  const card = page.getByTestId(await testIdOf(cards(page).last()));
 
   await page.getByRole('button', { name: 'Start sorting' }).click();
   await expect(page.getByTestId('recording-status')).toBeVisible();
-  const card = await cardFromTop(page);
   await card.scrollIntoViewIfNeeded();
   const box = await card.boundingBox();
   if (!box) throw new Error('Missing uploaded image bounds');
@@ -64,7 +70,11 @@ test('@smoke uploads an image and replays a recorded sort', async ({ page }) => 
   await expect(page.getByRole('button', { name: 'New sorting session' })).toBeVisible();
   const replaySessions = page.getByTestId('replay-sessions').getByRole('button');
   await expect(replaySessions).toHaveCount(1);
-  await expect(page.getByRole('button', { name: 'Play recording' })).toBeEnabled();
+  const result = await cardPoint(card);
+  await page.getByRole('button', { name: 'Go to start' }).click();
+  await expect.poll(async () => pointDistance(await cardPoint(card), result)).toBeGreaterThan(100);
+  await page.getByRole('button', { name: 'Play recording' }).click();
+  await expectCardNear(card, result);
 });
 
 test('@smoke exports and re-imports a project zip', async ({ page }, testInfo) => {

@@ -3,10 +3,10 @@ import { anchorAt, displayLabel } from './study/layout';
 import { StackNameInput } from './StackNameInput';
 import * as React from 'react';
 import { LocateFixed, Pencil } from 'lucide-react';
-import type { CameraFrameSource, CardData, CardLayoutMode, Mode, SortConfig } from './types';
+import type { CameraFrameSource, CardData, CardLayoutMode, Mode } from './types';
 import { boardPanGutter, type CameraView } from './camera';
 import { useBoardPan } from './useBoardPan';
-import { DraggableCard, type ResizeEdge, type ResizeStartPayload } from './DraggableCard';
+import { DraggableCard, type ResizeStartPayload } from './DraggableCard';
 import { isSupportedMediaFile } from './utils';
 import { getCardDimensions } from './cardLayout';
 import { getQSortCardDisplayDimensions, getSurfaceCardDimensions, type QSortCanvasSurfaceView, type StageSurfaceScene } from './stageSurface';
@@ -22,18 +22,6 @@ export interface StackBadgeView {
   z: number;
   isSelected?: boolean;
 }
-
-type PointerStartPayload = {
-  pointerId: number;
-  clientX: number;
-  clientY: number;
-};
-
-type SelectableWidgetLike = {
-  widgetId: string;
-  dragEnabled?: boolean;
-  resizeEnabled?: boolean;
-};
 
 type KeyboardDirection = 'left' | 'right' | 'up' | 'down';
 
@@ -52,7 +40,6 @@ type KeyboardDropTarget = {
 
 export interface BoardProps {
   mode: Mode;
-  sortConfig: SortConfig;
   cards: CardData[];
   stackBadges?: StackBadgeView[];
   stackDropPreview?: { x: number; y: number; w: number; h: number; label: string } | null;
@@ -80,13 +67,12 @@ export interface BoardProps {
   onStackDragStart?: (stackId: string, clientX: number, clientY: number) => void;
   onStackDragMove?: (stackId: string, clientX: number, clientY: number) => void;
   onStackDragEnd?: (stackId: string, clientX: number, clientY: number) => void;
-  onWidgetDragStart?: (widgetId: string, pointer: PointerStartPayload) => void;
-  onWidgetResizeStart?: (widgetId: string, pointer: ResizeStartPayload) => void;
+  onDragCancel?: () => void;
   onClearSelection?: () => void;
   onLassoSelect?: (ids: string[], append: boolean) => void;
-  onFilesAdded: (files: File[]) => void;
+  onFilesAdded?: (files: File[]) => void;
   onDragTraceStart?: (id: string, x: number, y: number, input?: 'keyboard' | 'pointer') => void;
-  onDragTraceSample?: (id: string, x: number, y: number, dragPoint?: { x: number; y: number }) => void;
+  onDragTraceSample?: (id: string, x: number, y: number, dragPoint: { x: number; y: number }) => void;
   onOpenPreview?: (id: string) => void;
 }
 
@@ -133,6 +119,7 @@ function keyboardDropTargets(scene: StageSurfaceScene | null | undefined, prompt
         key: `${surface.widgetId}:${lane.zoneId}`,
         kind: 'lane',
         label: lane.label,
+        accepts: lane.grid ? card => lane.grid!.cardIds.includes(card.id) : undefined,
         x: lane.x,
         y: lane.y,
         w: lane.w,
@@ -209,7 +196,6 @@ export const boardKeyboardTestUtils = {
 
 export function Board({
   mode,
-  sortConfig: _sortConfig,
   cards,
   stackBadges,
   stackDropPreview,
@@ -237,8 +223,7 @@ export function Board({
   onStackDragStart,
   onStackDragMove,
   onStackDragEnd,
-  onWidgetDragStart,
-  onWidgetResizeStart,
+  onDragCancel,
   onClearSelection,
   onLassoSelect,
   onFilesAdded,
@@ -256,7 +241,7 @@ export function Board({
   const cameraLayoutRef = React.useRef<HTMLDivElement>(null);
   const cameraModeRef = React.useRef(mode);
   const lastViewCenterRef = React.useRef<{ x: number; y: number } | null>(null);
-  const suppressCameraScrollRef = React.useRef(false);
+  const placedScrollRef = React.useRef<{ left: number; top: number } | null>(null);
   const hasSetupSelection = mode === 'setup' && !!selectedCardIds && selectedCardIds.length > 0;
   const qSortSurface = React.useMemo(
     () => surfaceScene?.surfaces.find((surface): surface is QSortCanvasSurfaceView => surface.kind === 'qsort-stage') || null,
@@ -338,15 +323,30 @@ export function Board({
       if (surfaceScene?.cardFrame) {
         // Keyboard placement uses an empty spot; pointer placement keeps the
         // release position. Neither gesture rearranges other cards.
-        findSpace: for (let y = target.y + 72; y + dims.h <= target.y + target.h - 16; y += dims.h + 18) {
-          for (let x = target.x + 16; x + dims.w <= target.x + target.w - 16; x += dims.w + 18) {
-            const occupied = currentCards.some(other => {
-              if (other.id === id) return false;
+        const others = currentCards.filter(other => other.id !== id);
+        const startX = target.x + Math.min(16, Math.max(0, (target.w - dims.w) / 2));
+        const startY = target.y + Math.min(72, Math.max(0, target.h - dims.h - 8));
+        const right = Math.max(startX, target.x + target.w - dims.w);
+        const bottom = Math.max(startY, target.y + target.h - dims.h);
+        let bestOverlap = Infinity;
+        // On a crowded target stagger cards so they remain reachable.
+        findSpace: for (let y = startY; y <= bottom; y += 12) {
+          for (let x = startX; x <= right; x += 12) {
+            let overlap = 0;
+            for (const other of others) {
               const bounds = cardDimsByIdRef.current.get(other.id)!;
-              return other.x < x + dims.w + 8 && other.x + bounds.w > x - 8 && other.y < y + dims.h + 8 && other.y + bounds.h > y - 8;
-            });
-            if (!occupied) { destination = { x, y }; break findSpace; }
+              const w = Math.min(x + dims.w, other.x + bounds.w) - Math.max(x, other.x) + 8;
+              const h = Math.min(y + dims.h, other.y + bounds.h) - Math.max(y, other.y) + 8;
+              if (w > 0 && h > 0) overlap += w * h;
+              if (Math.abs(x - other.x) < 8 && Math.abs(y - other.y) < 8) { overlap = Infinity; break; }
+            }
+            if (overlap < bestOverlap) { destination = { x, y }; bestOverlap = overlap; }
+            if (!overlap) break findSpace;
           }
+        }
+        if (!Number.isFinite(bestOverlap)) {
+          setKeyboardAnnouncement(`No room for ${card.meta.name} in ${target.label}.`);
+          return;
         }
       }
       onDragTraceStart?.(id, card.x, card.y, 'keyboard');
@@ -372,10 +372,7 @@ export function Board({
       }
       return;
     }
-    const targetX = surfaceScene.stageKind === 'qsort' ? surfaceScene.viewportX : 0;
-    if (Math.abs(board.scrollLeft - targetX) > 1) {
-      board.scrollLeft = targetX;
-    }
+    if (Math.abs(board.scrollLeft) > 1) board.scrollLeft = 0;
   }, [boardRef, surfaceScene, worldSize]);
 
   const cameraScale = worldSize ? Math.max(0.01, viewScale) : 1;
@@ -388,15 +385,14 @@ export function Board({
     const rect = canvasRef.current?.getBoundingClientRect();
     return { x: (event.clientX - (rect?.left || 0)) / cameraScale, y: (event.clientY - (rect?.top || 0)) / cameraScale };
   }, [cameraScale]);
+  const frameOrigin = React.useCallback((board: HTMLElement, size: { width: number; height: number }) => ({
+    frameLeft: gutterX + Math.max(0, board.clientWidth - size.width * cameraScale) / 2,
+    frameTop: gutterY + Math.max(0, board.clientHeight - size.height * cameraScale) / 2,
+  }), [gutterX, gutterY, cameraScale]);
   const readCameraView = React.useCallback((): CameraView | null => {
     const board = boardRef.current;
     if (!board || !worldSize) return null;
-    const scaledW = worldSize.width * cameraScale;
-    const scaledH = worldSize.height * cameraScale;
-    const layoutW = Math.max(board.clientWidth, scaledW);
-    const layoutH = Math.max(board.clientHeight, scaledH);
-    const frameLeft = gutterX + (layoutW - scaledW) / 2;
-    const frameTop = gutterY + (layoutH - scaledH) / 2;
+    const { frameLeft, frameTop } = frameOrigin(board, worldSize);
     return {
       scale: cameraScale,
       centerX: (board.scrollLeft + board.clientWidth / 2 - frameLeft) / cameraScale,
@@ -404,7 +400,7 @@ export function Board({
       viewportW: Math.max(1, board.clientWidth),
       viewportH: Math.max(1, board.clientHeight),
     };
-  }, [boardRef, cameraScale, gutterX, gutterY, worldSize]);
+  }, [boardRef, cameraScale, frameOrigin, worldSize]);
 
   const emitCameraView = React.useCallback(
     (source: CameraFrameSource) => {
@@ -419,16 +415,11 @@ export function Board({
   const placeCamera = React.useCallback((target: { x: number; y: number }) => {
     const board = boardRef.current;
     if (!board || !worldSize) return;
-    const scaledW = worldSize.width * cameraScale;
-    const scaledH = worldSize.height * cameraScale;
-    const layoutW = Math.max(board.clientWidth, scaledW);
-    const layoutH = Math.max(board.clientHeight, scaledH);
-    const frameLeft = gutterX + (layoutW - scaledW) / 2;
-    const frameTop = gutterY + (layoutH - scaledH) / 2;
-    suppressCameraScrollRef.current = true;
+    const { frameLeft, frameTop } = frameOrigin(board, worldSize);
     board.scrollLeft = Math.max(0, frameLeft + target.x * cameraScale - board.clientWidth / 2);
     board.scrollTop = Math.max(0, frameTop + target.y * cameraScale - board.clientHeight / 2);
-  }, [boardRef, cameraScale, gutterX, gutterY, worldSize]);
+    placedScrollRef.current = { left: board.scrollLeft, top: board.scrollTop };
+  }, [boardRef, cameraScale, frameOrigin, worldSize]);
 
   React.useLayoutEffect(() => {
     if (cameraModeRef.current !== mode) {
@@ -441,10 +432,6 @@ export function Board({
       : { x: worldSize.width / 2, y: worldSize.height / 2 };
     placeCamera(viewCenter || lastViewCenterRef.current || initialViewCenter || initialCenter);
     emitCameraView('zoom');
-    const frame = window.requestAnimationFrame(() => {
-      suppressCameraScrollRef.current = false;
-    });
-    return () => window.cancelAnimationFrame(frame);
   }, [boardRef, emitCameraView, mode, placeCamera, viewCenter?.x, viewCenter?.y, worldSize]);
 
   React.useEffect(() => {
@@ -479,7 +466,7 @@ export function Board({
       e.preventDefault();
       setIsFileOver(false);
       const files = Array.from(e.dataTransfer.files || []).filter(isSupportedMediaFile);
-      if (files.length > 0) onFilesAdded(files);
+      if (files.length > 0) onFilesAdded?.(files);
     },
     [mode, onFilesAdded]
   );
@@ -630,43 +617,18 @@ export function Board({
         // ignore pointer capture release errors in tests
       }
       badgeDragRef.current = null;
-      onStackDragEnd?.(stackId, event.clientX, event.clientY);
+      if (event.type === 'pointercancel') onDragCancel?.();
+      else onStackDragEnd?.(stackId, event.clientX, event.clientY);
     },
-    [onStackDragEnd]
+    [onDragCancel, onStackDragEnd]
   );
 
-  const handleWidgetHeaderPointerDown = React.useCallback(
-    (widget: SelectableWidgetLike, event: React.PointerEvent<HTMLElement>) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onSelectWidget?.(widget.widgetId);
-      if (!widget.dragEnabled) return;
-      onWidgetDragStart?.(widget.widgetId, {
-        pointerId: event.pointerId,
-        clientX: event.clientX,
-        clientY: event.clientY,
-      });
-    },
-    [onSelectWidget, onWidgetDragStart]
-  );
-
-  const handleWidgetResizePointerDown = React.useCallback(
-    (widget: SelectableWidgetLike, edge: ResizeEdge, event: React.PointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      event.stopPropagation();
-      onSelectWidget?.(widget.widgetId);
-      if (!widget.resizeEnabled) return;
-      onWidgetResizeStart?.(widget.widgetId, {
-        pointerId: event.pointerId,
-        clientX: event.clientX,
-        clientY: event.clientY,
-        edge,
-      });
-    },
-    [onSelectWidget, onWidgetResizeStart]
-  );
+  const stackHandlers = (id: string): React.HTMLAttributes<HTMLElement> => ({
+    onPointerDown: event => handleStackBadgePointerDown(id, event),
+    onPointerMove: event => handleStackBadgePointerMove(id, event),
+    onPointerUp: event => finishStackBadgeDrag(id, event),
+    onPointerCancel: event => finishStackBadgeDrag(id, event),
+  });
 
   const canvasStyle = React.useMemo<React.CSSProperties>(
     () => ({
@@ -710,7 +672,7 @@ export function Board({
       {...pan.handlers}
       className={`board ${mode === 'setup' ? 'board--setup' : 'board--sort'} ${
         hasSetupSelection ? 'board--hasSelection' : ''
-      } ${isFileOver ? 'board--fileover' : ''} ${surfaceScene?.stageKind === 'qsort' ? 'board--canvasScrollX' : ''} ${
+      } ${isFileOver ? 'board--fileover' : ''} ${
         worldSize && panEnabled ? 'board--cameraPannable' : ''
       } ${pan.panning ? 'isCameraPanning' : ''} ${pan.handMode ? 'isHandMode' : ''} ${
         worldSize && mode === 'end' && !panEnabled ? 'board--cameraLocked' : ''
@@ -722,8 +684,13 @@ export function Board({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      onScroll={() => {
-        if (!suppressCameraScrollRef.current) emitCameraView('pan');
+      onScroll={({ currentTarget }) => {
+        // In free replay the camera is controlled. Feed back the settled pan
+        // once, so an earlier scroll cannot overwrite the release position.
+        if (mode === 'end' && pan.panning) return;
+        const placed = placedScrollRef.current;
+        placedScrollRef.current = null;
+        if (placed?.left !== currentTarget.scrollLeft || placed.top !== currentTarget.scrollTop) emitCameraView('pan');
       }}
     >
       {isFileOver && mode === 'setup' ? (
@@ -825,9 +792,9 @@ export function Board({
                 style={sinkStyle}
                 onPointerDown={(event) => {
                   event.stopPropagation();
-                  onSelectWidget?.(surface.selectWidgetId || surface.widgetId);
+                  onSelectWidget?.(surface.widgetId);
                 }}
-                onClick={() => onSelectWidget?.(surface.selectWidgetId || surface.widgetId)}
+                onClick={() => onSelectWidget?.(surface.widgetId)}
               >
                 {sinkContent}
               </button>
@@ -841,49 +808,12 @@ export function Board({
               className={`boardSurface boardSurface--qsort ${surface.layoutVersion ? 'boardSurface--qsortGrid' : ''} ${surface.layoutVersion === 4 ? 'boardSurface--study' : ''} ${surface.isSelected ? 'isSelected' : ''}`}
               style={{ left: surface.x, top: surface.y, width: surface.w, height: surface.h }}
             >
-              {surface.resizeEnabled ? (
-                <>
-                  <div
-                    className="widget__resize widget__resize--n"
-                    onPointerDown={(event) => handleWidgetResizePointerDown(surface, 'n', event)}
-                  />
-                  <div
-                    className="widget__resize widget__resize--e"
-                    onPointerDown={(event) => handleWidgetResizePointerDown(surface, 'e', event)}
-                  />
-                  <div
-                    className="widget__resize widget__resize--s"
-                    onPointerDown={(event) => handleWidgetResizePointerDown(surface, 's', event)}
-                  />
-                  <div
-                    className="widget__resize widget__resize--w"
-                    onPointerDown={(event) => handleWidgetResizePointerDown(surface, 'w', event)}
-                  />
-                  <div
-                    className="widget__resize widget__resize--ne"
-                    onPointerDown={(event) => handleWidgetResizePointerDown(surface, 'ne', event)}
-                  />
-                  <div
-                    className="widget__resize widget__resize--nw"
-                    onPointerDown={(event) => handleWidgetResizePointerDown(surface, 'nw', event)}
-                  />
-                  <div
-                    className="widget__resize widget__resize--se"
-                    onPointerDown={(event) => handleWidgetResizePointerDown(surface, 'se', event)}
-                  />
-                  <div
-                    className="widget__resize widget__resize--sw"
-                    onPointerDown={(event) => handleWidgetResizePointerDown(surface, 'sw', event)}
-                  />
-                </>
-              ) : null}
-
-              {surface.dragEnabled ? (
+              {mode === 'setup' ? (
                 <button
                   className="boardSurface__header boardSurface__header--interactive"
                   type="button"
-                  onPointerDown={(event) => handleWidgetHeaderPointerDown(surface, event)}
-                  onClick={() => onSelectWidget?.(surface.selectWidgetId || surface.widgetId)}
+                  onPointerDown={event => event.stopPropagation()}
+                  onClick={() => onSelectWidget?.(surface.widgetId)}
                 >
                   <span className="boardSurface__headerMeta">
                     <span className="boardSurface__title">{surface.title}</span>
@@ -913,11 +843,6 @@ export function Board({
                       <div className="boardSurface__title">{lane.label}</div>
                       <div className="boardSurface__count">{lane.count}</div>
                     </div>
-                    {lane.count === 0 && lane.placeholderLabel ? (
-                      <div className="boardSurface__placeholder">
-                        <span className="boardSurface__placeholderTitle">{lane.placeholderLabel}</span>
-                      </div>
-                    ) : null}
                   </div>
                 ))}
               </div>
@@ -949,11 +874,6 @@ export function Board({
                       : `${surface.buckets.reduce((total, bucket) => total + bucket.count, 0)} of ${surface.count} placed`}
                   </div> : null}
                 </div>
-                <div
-                  className="boardQSort__baseline"
-                  aria-hidden
-                  style={{ top: surface.baselineY - surface.distributionRect.y }}
-                />
                 {surface.buckets.map((bucket, bucketIndex) => (
                   <div
                     key={bucket.zoneId}
@@ -1014,38 +934,9 @@ export function Board({
             style={{ left: badge.x, top: badge.y, width: badge.width, height: badge.height, zIndex: badge.z }}
           >
             <div className="stackHalo__outline" aria-hidden />
-            <div
-              className="stackHalo__edge stackHalo__edge--top"
-              aria-hidden
-              onPointerDown={(event) => handleStackBadgePointerDown(badge.stackId, event)}
-              onPointerMove={(event) => handleStackBadgePointerMove(badge.stackId, event)}
-              onPointerUp={(event) => finishStackBadgeDrag(badge.stackId, event)}
-              onPointerCancel={(event) => finishStackBadgeDrag(badge.stackId, event)}
-            />
-            <div
-              className="stackHalo__edge stackHalo__edge--right"
-              aria-hidden
-              onPointerDown={(event) => handleStackBadgePointerDown(badge.stackId, event)}
-              onPointerMove={(event) => handleStackBadgePointerMove(badge.stackId, event)}
-              onPointerUp={(event) => finishStackBadgeDrag(badge.stackId, event)}
-              onPointerCancel={(event) => finishStackBadgeDrag(badge.stackId, event)}
-            />
-            <div
-              className="stackHalo__edge stackHalo__edge--bottom"
-              aria-hidden
-              onPointerDown={(event) => handleStackBadgePointerDown(badge.stackId, event)}
-              onPointerMove={(event) => handleStackBadgePointerMove(badge.stackId, event)}
-              onPointerUp={(event) => finishStackBadgeDrag(badge.stackId, event)}
-              onPointerCancel={(event) => finishStackBadgeDrag(badge.stackId, event)}
-            />
-            <div
-              className="stackHalo__edge stackHalo__edge--left"
-              aria-hidden
-              onPointerDown={(event) => handleStackBadgePointerDown(badge.stackId, event)}
-              onPointerMove={(event) => handleStackBadgePointerMove(badge.stackId, event)}
-              onPointerUp={(event) => finishStackBadgeDrag(badge.stackId, event)}
-              onPointerCancel={(event) => finishStackBadgeDrag(badge.stackId, event)}
-            />
+            {['top', 'right', 'bottom', 'left'].map(edge => (
+              <div key={edge} className={`stackHalo__edge stackHalo__edge--${edge}`} aria-hidden {...stackHandlers(badge.stackId)} />
+            ))}
             {editingStackId === badge.stackId && onRenameStack ? <StackNameInput name={badge.name}
               onCommit={name => onRenameStack(badge.stackId, name)} onClose={() => setEditingStackId(null)} /> : <button
               className="stackHalo__handle"
@@ -1059,10 +950,7 @@ export function Board({
                   event.preventDefault(); event.stopPropagation(); setEditingStackId(badge.stackId);
                 }
               }}
-              onPointerDown={(event) => handleStackBadgePointerDown(badge.stackId, event)}
-              onPointerMove={(event) => handleStackBadgePointerMove(badge.stackId, event)}
-              onPointerUp={(event) => finishStackBadgeDrag(badge.stackId, event)}
-              onPointerCancel={(event) => finishStackBadgeDrag(badge.stackId, event)}
+              {...stackHandlers(badge.stackId)}
               onClick={() => onSelectStack?.(badge.stackId)}
             >
               <span className="stackHalo__name">{badge.name}</span>
@@ -1090,6 +978,7 @@ export function Board({
               dragEnabled={dragEnabled}
               coordinateScale={cameraScale}
               dragConstraintsRef={worldSize ? cameraLayoutRef : canvasRef}
+              fixedCanvas={surfaceScene || undefined}
               scrollContainerRef={qSortSurface && mode === 'sort' ? boardRef : undefined}
               onBringToFront={onBringToFront}
               onMoveEnd={onMoveEnd}
@@ -1101,7 +990,7 @@ export function Board({
               onDragTraceStart={onDragTraceStart}
               onDragTraceSample={onDragTraceSample}
               onOpenPreview={onOpenPreview}
-              showChrome
+              onDragCancel={onDragCancel}
             />
           );
         })}
@@ -1114,7 +1003,6 @@ export function Board({
         <button type="button" onClick={() => {
           placeCamera({ x: worldSize.width / 2, y: worldSize.height / 2 });
           emitCameraView('pan');
-          window.requestAnimationFrame(() => { suppressCameraScrollRef.current = false; });
         }}><LocateFixed />Center board</button>
       </div>
     ) : null}

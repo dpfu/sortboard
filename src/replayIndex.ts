@@ -1,22 +1,20 @@
+import { getCardDimensions } from './cardLayout';
 import { applyStackFrame, stackFrameAt } from './stackRecording';
-import type { CameraKeyframe, CardData, DragSegment, RecordingSession, RecordingSegment, StaticMoveMember } from './types';
+import type { CameraKeyframe, CardData, DragSegment, RecordingSession, RecordingSegment } from './types';
 import { getDefaultActiveStageId } from './workflow';
 
 export type Keyframe = {
   t: number;
   x: number;
   y: number;
-  state?: 'dragging' | 'settling' | 'idle';
 };
 
 export type Track = {
-  cardId: string;
   frames: Keyframe[];
 };
 
 export type TimelineMarker = {
   t: number;
-  kind: 'cluster';
   score: number;
 };
 
@@ -59,50 +57,33 @@ function pushFrame(track: Track, frame: Keyframe) {
   track.frames.push(frame);
 }
 
-function addSegmentToTrack(track: Track, seg: DragSegment) {
-  // path points
-  for (const p of seg.path) {
-    pushFrame(track, { t: p[0], x: p[1], y: p[2], state: 'dragging' });
-  }
-  // drop at t1
-  pushFrame(track, { t: seg.t1, x: seg.drop.x, y: seg.drop.y, state: 'settling' });
-
-  const settleMs = seg.settleMs ?? 0;
-  const tFinal = seg.t1 + settleMs;
-  pushFrame(track, { t: tFinal, x: seg.final.x, y: seg.final.y, state: 'idle' });
-}
-
-function addGroupMemberSegmentToTrack(track: Track, seg: DragSegment, member: NonNullable<DragSegment['groupMembers']>[number]) {
+function addSegmentToTrack(track: Track, seg: DragSegment, member: NonNullable<DragSegment['groupMembers']>[number] = seg) {
   const offsetX = member.from.x - seg.from.x;
   const offsetY = member.from.y - seg.from.y;
-  for (const p of seg.path) {
-    pushFrame(track, { t: p[0], x: p[1] + offsetX, y: p[2] + offsetY, state: 'dragging' });
+  for (const [t, x, y] of seg.path) {
+    pushFrame(track, { t, x: x + offsetX, y: y + offsetY });
   }
-  pushFrame(track, { t: seg.t1, x: member.drop.x, y: member.drop.y, state: 'settling' });
-
-  const settleMs = seg.settleMs ?? 0;
-  const tFinal = seg.t1 + settleMs;
-  pushFrame(track, { t: tFinal, x: member.final.x, y: member.final.y, state: 'idle' });
-}
-
-function addStaticMemberSegmentToTrack(
-  track: Track,
-  seg: Pick<RecordingSegment, 't1' | 'settleMs'>,
-  member: StaticMoveMember
-) {
-  pushFrame(track, { t: seg.t1, x: member.from.x, y: member.from.y, state: 'settling' });
-  const settleMs = seg.settleMs ?? 0;
-  const tFinal = seg.t1 + settleMs;
-  pushFrame(track, { t: tFinal, x: member.final.x, y: member.final.y, state: 'idle' });
+  pushFrame(track, { t: seg.t1, ...member.drop });
+  pushFrame(track, { t: seg.t1 + (seg.settleMs ?? 0), ...member.final });
 }
 
 export function buildReplayIndex(rec: RecordingSession): ReplayIndex {
   const tracks = new Map<string, Track>();
+  const lastDrop = new Map<string, number>();
 
-  // Initialize with t=0 snapshot.
-  for (const c of rec.cardsAtStart) {
-    tracks.set(c.id, { cardId: c.id, frames: [{ t: 0, x: c.x, y: c.y, state: 'idle' }] });
+  function trackFor(cardId: string, from: { x: number; y: number }, start: number, dropTime = start) {
+    let track = tracks.get(cardId);
+    if (!track) {
+      track = { frames: [{ t: 0, x: from.x, y: from.y }] };
+      tracks.set(cardId, track);
+    }
+    // A new interaction supersedes the tail of a pending settle animation.
+    const last = track.frames.at(-1)!;
+    if (last.t > start && (lastDrop.get(cardId) ?? 0) <= start) last.t = start;
+    lastDrop.set(cardId, dropTime);
+    return track;
   }
+  for (const card of rec.cardsAtStart) trackFor(card.id, card, 0);
 
   let durationMs = Math.max(rec.events?.at(-1)?.tMs ?? 0, rec.elapsedMs ?? 0);
   const segs = [...rec.segments].sort((a, b) => a.t0 - b.t0);
@@ -111,51 +92,23 @@ export function buildReplayIndex(rec: RecordingSession): ReplayIndex {
     .filter((segment) => segment.type === 'stage-transition')
     .map((segment) => ({ t: segment.t0, toStageId: segment.toStageId }));
   const assignmentFrames = segs
-    .flatMap((segment, order) => {
-      if (!('widgetAssignmentChanges' in segment) || !segment.widgetAssignmentChanges?.length) return [];
-      return [{
-        t: segment.type === 'stage-transition' ? segment.t0 : segment.t1,
-        order,
-        changes: segment.widgetAssignmentChanges,
-      }];
-    })
-    .sort((a, b) => a.t - b.t || a.order - b.order)
-    .map(({ t, changes }) => ({ t, changes }));
+    .flatMap(segment => segment.widgetAssignmentChanges?.length ? [{
+      t: segment.type === 'stage-transition' ? segment.t0 : segment.t1,
+      changes: segment.widgetAssignmentChanges,
+    }] : [])
+    .sort((a, b) => a.t - b.t);
   for (const seg of segs) {
     if (seg.type === 'drag') {
-      let tr = tracks.get(seg.cardId);
-      if (!tr) {
-        tr = { cardId: seg.cardId, frames: [{ t: 0, x: seg.from.x, y: seg.from.y, state: 'idle' }] };
-        tracks.set(seg.cardId, tr);
-      }
-      addSegmentToTrack(tr, seg);
-
+      addSegmentToTrack(trackFor(seg.cardId, seg.from, seg.t0, seg.t1), seg);
       for (const member of seg.groupMembers || []) {
-        let memberTrack = tracks.get(member.cardId);
-        if (!memberTrack) {
-          memberTrack = { cardId: member.cardId, frames: [{ t: 0, x: member.from.x, y: member.from.y, state: 'idle' }] };
-          tracks.set(member.cardId, memberTrack);
-        }
-        addGroupMemberSegmentToTrack(memberTrack, seg, member);
+        addSegmentToTrack(trackFor(member.cardId, member.from, seg.t0, seg.t1), seg, member);
       }
-
-      for (const member of seg.settleMembers || []) {
-        let memberTrack = tracks.get(member.cardId);
-        if (!memberTrack) {
-          memberTrack = { cardId: member.cardId, frames: [{ t: 0, x: member.from.x, y: member.from.y, state: 'idle' }] };
-          tracks.set(member.cardId, memberTrack);
-        }
-        addStaticMemberSegmentToTrack(memberTrack, seg, member);
-      }
-    } else {
-      for (const member of seg.members) {
-        let memberTrack = tracks.get(member.cardId);
-        if (!memberTrack) {
-          memberTrack = { cardId: member.cardId, frames: [{ t: 0, x: member.from.x, y: member.from.y, state: 'idle' }] };
-          tracks.set(member.cardId, memberTrack);
-        }
-        addStaticMemberSegmentToTrack(memberTrack, seg, member);
-      }
+    }
+    const stationary = seg.type === 'drag' ? seg.settleMembers : seg.members;
+    for (const member of stationary || []) {
+      const track = trackFor(member.cardId, member.from, seg.t1);
+      pushFrame(track, { t: seg.t1, ...member.from });
+      pushFrame(track, { t: seg.t1 + (seg.settleMs ?? 0), ...member.final });
     }
 
     const segEnd = seg.t1 + (seg.settleMs ?? 0);
@@ -177,6 +130,8 @@ export function buildReplayIndex(rec: RecordingSession): ReplayIndex {
   // ---- Derived timeline markers: cluster-change spikes (edgeDiff) ----
   // Heuristic: adjacency edges based on center-distance threshold.
   const threshold = 0.85 * rec.cardW;
+  const sizes = new Map(rec.cardsAtStart.map(card =>
+    [card.id, getCardDimensions(card, rec.cardLayoutModeAtStart, rec.cardW)]));
 
   function edgeKey(a: string, b: string) {
     return a < b ? `${a}|${b}` : `${b}|${a}`;
@@ -186,7 +141,8 @@ export function buildReplayIndex(rec: RecordingSession): ReplayIndex {
     const ids = Array.from(pose.keys());
     const centers = ids.map((id) => {
       const p = pose.get(id)!;
-      return { id, cx: p.x + rec.cardW / 2, cy: p.y + rec.cardH / 2 };
+      const size = sizes.get(id);
+      return { id, cx: p.x + (size?.w ?? rec.cardW) / 2, cy: p.y + (size?.h ?? rec.cardH) / 2 };
     });
 
     const edges = new Set<string>();
@@ -210,7 +166,7 @@ export function buildReplayIndex(rec: RecordingSession): ReplayIndex {
   }
 
   // Use poseAt() after we've built tracks.
-  const tmpIndex: ReplayIndex = {
+  const index: ReplayIndex = {
     durationMs,
     segments: segs,
     stageTransitions,
@@ -219,23 +175,14 @@ export function buildReplayIndex(rec: RecordingSession): ReplayIndex {
     tracks,
     markers: [],
   };
-  let prevEdges: Set<string> | null = null;
-  const markers: TimelineMarker[] = [];
-
-  for (const seg of segs) {
-    const t = Math.round(seg.t1 + (seg.settleMs ?? 0));
-    const pose = poseAt(tmpIndex, t);
-    const edges = edgesForPose(pose);
-
-    if (prevEdges) {
-      const score = symDiffSize(edges, prevEdges);
-      markers.push({ t, kind: 'cluster', score });
-    }
-
+  let prevEdges = edgesForPose(new Map(rec.cardsAtStart.map(card => [card.id, card])));
+  const times = segs.map(seg => Math.round(seg.t1 + (seg.settleMs ?? 0))).sort((a, b) => a - b);
+  for (const t of times) {
+    const edges = edgesForPose(poseAt(index, t));
+    index.markers.push({ t, score: symDiffSize(edges, prevEdges) });
     prevEdges = edges;
   }
-
-  return { durationMs, segments: segs, stageTransitions, assignmentFrames, cameraTrack, tracks, markers };
+  return index;
 }
 
 export function poseAt(index: ReplayIndex, tMs: number) {
@@ -245,10 +192,6 @@ export function poseAt(index: ReplayIndex, tMs: number) {
   for (const [cardId, track] of index.tracks.entries()) {
     const frames = track.frames;
     if (frames.length === 0) continue;
-    if (frames.length === 1) {
-      pose.set(cardId, { x: frames[0].x, y: frames[0].y });
-      continue;
-    }
 
     const i = binarySearchFrameIndex(frames, t);
     const a = frames[i];

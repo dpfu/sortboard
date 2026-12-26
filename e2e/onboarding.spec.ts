@@ -64,7 +64,7 @@ test('@smoke opens a demo from welcome without creating an extra project', async
   await page.goto('/');
   const welcome = page.getByRole('dialog', { name: 'Welcome to SortBoard' });
   await expect(welcome).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath('welcome-1440.png') });
+  await page.screenshot({ path: testInfo.outputPath(`welcome-${page.viewportSize()!.width}.png`) });
   await welcome.getByRole('button', { name: /Start with a demo project/ }).click();
   const demos = page.getByRole('dialog', { name: 'Demo projects' });
   await expect(demos.getByRole('radio', { name: /^Closed sort/ })).toBeChecked();

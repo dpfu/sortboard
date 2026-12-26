@@ -9,7 +9,6 @@ import {
   getSeedSourceWidget,
   getSourceWidget,
   isWorkflowConfiguredForSorting,
-  patchWorkflowWidget,
   removeWidgetFromWorkflow,
 } from './workflow';
 
@@ -44,13 +43,7 @@ describe('workflow scaffolding', () => {
 
   it('builds a balanced normal-distribution bucket set that preserves the card count', () => {
     const buckets = buildNormalDistributionBuckets(15, 7);
-    const total = buckets.reduce((sum, bucket) => sum + bucket.capacity, 0);
-    const center = buckets[Math.floor(buckets.length / 2)]!;
-
-    expect(total).toBe(15);
-    expect(buckets).toHaveLength(7);
-    expect(center.capacity).toBeGreaterThanOrEqual(buckets[0]!.capacity);
-    expect(center.capacity).toBeGreaterThanOrEqual(buckets[buckets.length - 1]!.capacity);
+    expect(buckets.map(bucket => bucket.capacity)).toEqual([1, 2, 3, 3, 3, 2, 1]);
   });
 
   it('finds the correct source widget for seeding and validates template completeness', () => {
@@ -84,18 +77,8 @@ describe('workflow scaffolding', () => {
     expect(categories[1]!.title).toBe('Category 2');
     expect(getSourceWidget(trimmed, stageId)?.id).toBe(sourceId);
     expect(getClosedCategoryWidgets(trimmed, stageId)).toHaveLength(1);
-  });
-
-  it('patches one widget without cloning unrelated workflow data', () => {
-    const workflow = createWorkflowForTemplate('closed', 1200, 800, 8);
-    const target = getClosedCategoryWidgets(workflow, workflow.stages[0]!.id)[0]!;
-    const source = getSourceWidget(workflow, workflow.stages[0]!.id)!;
-    const patched = patchWorkflowWidget(workflow, target.id, { title: 'Updated category' });
-
-    expect(patched).not.toBe(workflow);
-    expect(patched.stages).toBe(workflow.stages);
-    expect(patched.widgets.find((widget) => widget.id === source.id)).toBe(source);
-    expect(patched.widgets.find((widget) => widget.id === target.id)?.title).toBe('Updated category');
-    expect(target.title).not.toBe('Updated category');
+    const updated = getClosedCategoryWidgets(addClosedCategoryWidget(trimmed, stageId, 1200, 800), stageId);
+    expect(updated.map(category => category.title)).toEqual(['Category 2', 'Category 1']);
+    expect(updated[1].z).toBeGreaterThan(updated[0].z);
   });
 });

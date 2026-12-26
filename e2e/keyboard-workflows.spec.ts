@@ -1,61 +1,15 @@
-import { configureQSort, openProjectMenu } from './helpers/app';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { cards, openFreshApp } from './helpers/app';
-
-type Point = { x: number; y: number };
-
-async function createTextCardProject(page: Page, count: number) {
-  await openFreshApp(page);
-  await openProjectMenu(page);
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await expect(cards(page)).toHaveCount(0);
-
-  for (let index = 0; index < count; index += 1) {
-    await page.getByRole('button', { name: 'Text card', exact: true }).click();
-    await expect(cards(page)).toHaveCount(index + 1);
-  }
-
-  const testIds = await cards(page).evaluateAll((elements) =>
-    elements.map((element) => element.getAttribute('data-testid')).filter((value): value is string => !!value)
-  );
-  expect(testIds).toHaveLength(count);
-  return testIds;
-}
-
-async function cardPoint(card: Locator): Promise<Point> {
-  return card.evaluate((element) => {
-    const transform = window.getComputedStyle(element).transform;
-    if (!transform || transform === 'none') return { x: 0, y: 0 };
-    const matrix = new DOMMatrixReadOnly(transform);
-    return { x: matrix.m41, y: matrix.m42 };
-  });
-}
-
-function distance(a: Point, b: Point) {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-async function settledCardPoint(card: Locator) {
-  let previous: Point | null = null;
-  let stableSamples = 0;
-  await expect
-    .poll(async () => {
-      const current = await cardPoint(card);
-      stableSamples = previous && distance(previous, current) < 0.5 ? stableSamples + 1 : 0;
-      previous = current;
-      return stableSamples;
-    }, { message: 'wait for the keyboard-moved card to settle' })
-    .toBeGreaterThanOrEqual(2);
-  return cardPoint(card);
-}
-
-async function expectCardNear(card: Locator, expected: Point) {
-  await expect
-    .poll(async () => distance(await cardPoint(card), expected), {
-      message: `expected replay card near (${Math.round(expected.x)}, ${Math.round(expected.y)})`,
-    })
-    .toBeLessThanOrEqual(5);
-}
+import {
+  cards,
+  configureQSort,
+  createTextCardProject,
+  expectCardNear,
+  openFreshApp,
+  pointDistance,
+  seekReplayToEnd,
+  settledCardPoint,
+  storedRecording,
+} from './helpers/app';
 
 async function surfaceCount(surface: Locator) {
   return Number((await surface.locator('.boardSurface__count').textContent())?.trim() || Number.NaN);
@@ -100,13 +54,6 @@ function oppositeDirection(direction: string) {
   return 'ArrowDown';
 }
 
-async function seekReplayToEnd(page: Page) {
-  const timeline = page.getByTestId('replay-timeline');
-  await expect(timeline).toBeVisible();
-  await timeline.focus();
-  await page.keyboard.press('End');
-}
-
 test.describe('keyboard card workflows', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'Keyboard workflow coverage is Chromium-specific.');
 
@@ -131,7 +78,7 @@ test.describe('keyboard card workflows', () => {
     await page.keyboard.press('ArrowRight');
     await expect(page.getByText('Recording · 1 action', { exact: true })).toBeVisible();
     const final = await settledCardPoint(firstCard);
-    expect(distance(start, final)).toBeGreaterThan(20);
+    expect(pointDistance(start, final)).toBeGreaterThan(20);
 
     await page.getByRole('button', { name: 'Finish sorting', exact: true }).click();
     await expect(page.getByText('1 recorded action', { exact: true })).toBeVisible();
@@ -252,7 +199,6 @@ test.describe('keyboard card workflows', () => {
     await endButton.click();
     await page.getByRole('button', { name: /^Replay round 1(?: ·|$)/ }).click();
 
-
     await seekReplayToEnd(page);
     await expect(lanes).toHaveCount(2);
     await expect.poll(() => surfaceCountSum(lanes)).toBe(0);
@@ -279,16 +225,8 @@ test('does not redirect the next arrow key to a card that moved in the previous 
   await expect(page.getByTestId('recording-status')).toContainText('2 actions');
   await page.getByRole('button', { name: 'Finish sorting' }).click();
   await expect(page.getByText('Result', { exact: true })).toBeVisible();
-  const moves = await page.evaluate(() => new Promise<string[]>((resolve, reject) => {
-    const db = indexedDB.open('sortboard-mvp');
-    db.onerror = () => reject(db.error);
-    db.onsuccess = () => {
-      const rows = db.result.transaction('sessions').objectStore('sessions').getAll();
-      rows.onerror = () => reject(rows.error);
-      rows.onsuccess = () => resolve(rows.result[0].recording.segments.map((move: { cardId: string }) => 'card-' + move.cardId));
-      db.result.close();
-    };
-  }));
+  const moves = (await storedRecording(page))?.segments.map(segment =>
+    segment.type === 'drag' ? 'card-' + segment.cardId : segment.type);
   expect(moves).toEqual([first, next]);
 });
 

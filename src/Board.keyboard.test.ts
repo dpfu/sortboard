@@ -17,7 +17,6 @@ const closedScene: StageSurfaceScene = {
   stageKind: 'closed-sort',
   canvasW: 1000,
   canvasH: 700,
-  viewportX: 0,
   surfaces: [
     {
       kind: 'work-area',
@@ -73,7 +72,6 @@ describe('Board keyboard target navigation', () => {
       stageKind: 'qsort',
       canvasW: 1200,
       canvasH: 700,
-      viewportX: 0,
       surfaces: [
         {
           kind: 'qsort-stage',
@@ -88,7 +86,6 @@ describe('Board keyboard target navigation', () => {
           h: 700,
           leftColumnRect: { x: 20, y: 20, w: 260, h: 650 },
           distributionRect: { x: 320, y: 20, w: 840, h: 650 },
-          baselineY: 500,
           lanes: [
             { zoneId: 'lane', label: 'Uncertain', x: 20, y: 20, w: 260, h: 300, count: 1 },
             { zoneId: 'other-lane', label: 'Certain', x: 20, y: 350, w: 260, h: 300, count: 0 },

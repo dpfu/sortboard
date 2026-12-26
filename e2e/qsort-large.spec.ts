@@ -1,19 +1,15 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import JSZip from 'jszip';
 import fs from 'node:fs/promises';
-import { openFreshApp } from './helpers/app';
+import { openFreshApp, waitForStableBox } from './helpers/app';
 
 async function dragAcrossBoard(page: Page, card: Locator, target: Locator) {
+  await expect(card).not.toHaveClass(/isDragging/);
   await card.scrollIntoViewIfNeeded();
-  let previous = await card.boundingBox();
-  await expect.poll(async () => {
-    const next = await card.boundingBox();
-    const stable = !!previous && !!next && Math.abs(previous.y - next.y) < 0.1;
-    previous = next; return stable;
-  }, { intervals: [50, 50, 100] }).toBe(true);
+  await waitForStableBox(card, 'Q-Sort card');
   const start = (await card.boundingBox())!;
   const board = (await page.getByTestId('board-root').boundingBox())!;
-  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await card.hover();
   await page.mouse.down();
   let pointer = { x: 0, y: 0 };
   try {
@@ -22,20 +18,32 @@ async function dragAcrossBoard(page: Page, card: Locator, target: Locator) {
     await expect.poll(async () => {
       const box = (await target.boundingBox())!;
       const center = box.y + box.height / 2;
-      if (center < board.y + 80) { await page.mouse.move(box.x + box.width / 2, board.y + 5); return false; }
-      if (center > board.y + board.height - 80) { await page.mouse.move(box.x + box.width / 2, board.y + board.height - 5); return false; }
+      if (center < board.y + 80 || center > board.y + board.height - 80) {
+        const y = center < board.y + 80 ? board.y + 5 : board.y + board.height - 5;
+        const x = box.x + box.width / 2;
+        const root = page.getByTestId('board-root');
+        const prior = await root.evaluate(el => el.scrollTop);
+        await page.mouse.move(x, y);
+        // Keep the pointer stationary through a scroll and sample the held card before moving again.
+        await expect.poll(async () => {
+          if (await root.evaluate(el => el.scrollTop) === prior) return Infinity;
+          const held = (await card.boundingBox())!;
+          return Math.max(Math.abs(x - held.x - held.width / 2), Math.abs(y - held.y - held.height / 2));
+        }, { intervals: [32] }).toBeLessThan(2);
+        return false;
+      }
       pointer = { x: box.x + box.width / 2, y: center };
       await page.mouse.move(pointer.x, pointer.y);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const settled = (await target.boundingBox())!;
       return Math.abs(pointer.y - settled.y - settled.height / 2) < 1;
     }, { timeout: 15000, intervals: [50, 100] }).toBe(true);
-    // A stationary pointer must stay attached to its card while the board scrolls.
     await expect.poll(async () => {
       const a = (await card.boundingBox())!;
       return Math.abs(pointer.x - a.x - a.width / 2) < 2 && Math.abs(pointer.y - a.y - a.height / 2) < 2;
     }).toBe(true);
   } finally { await page.mouse.up(); }
+  await expect(card).not.toHaveClass(/isDragging/);
 }
 
 test('@smoke sorts 60 demo images with the common single-round Q-Sort flow', async ({ page }, info) => {

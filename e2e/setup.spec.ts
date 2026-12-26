@@ -1,6 +1,12 @@
-import { openDisplay, openProjectMenu } from './helpers/app';
 import { test, expect } from '@playwright/test';
-import { cardFromTop, cards, openFreshApp, resizeCardFromEast } from './helpers/app';
+import {
+  activeBoard,
+  cardFromTop,
+  createTextCardProject,
+  openDisplay,
+  openFreshApp,
+  resizeCardFromEast,
+} from './helpers/app';
 
 test('persists setup layout mode and card size across reload', async ({ page }) => {
   await openFreshApp(page);
@@ -13,7 +19,7 @@ test('persists setup layout mode and card size across reload', async ({ page }) 
     await page.keyboard.press('ArrowRight');
   }
   await expect(slider).toHaveValue('320');
-  await page.waitForTimeout(700);
+  await expect.poll(() => activeBoard(page)).toMatchObject({ cardLayoutMode: 'fixed-9-16', cardW: 320 });
 
   await page.reload();
   await expect(page.getByRole('button', { name: 'Start sorting' })).toBeEnabled();
@@ -27,15 +33,8 @@ test('persists setup layout mode and card size across reload', async ({ page }) 
 });
 
 test('resizes a card from the east edge and undo restores the prior size', async ({ page }) => {
-  await openFreshApp(page);
-
-  await openProjectMenu(page);
-  await page.getByRole('button', { name: 'New' }).click();
-  await expect(cards(page)).toHaveCount(0);
-  await page.getByRole('button', { name: 'Text card' }).click();
-  await expect(cards(page)).toHaveCount(1);
-
-  const firstCard = await cardFromTop(page);
+  const [id] = await createTextCardProject(page, 1);
+  const firstCard = page.getByTestId(id);
   await firstCard.click();
 
   const initialWidth = (await firstCard.boundingBox())?.width ?? 0;
@@ -47,7 +46,7 @@ test('resizes a card from the east edge and undo restores the prior size', async
     .toBeGreaterThan(initialWidth + 30);
 
   await page.getByRole('button', { name: 'Undo' }).click();
-  await expect
-    .poll(async () => (await firstCard.boundingBox())?.width ?? 0)
-    .toBeLessThan(initialWidth + 12);
+  await expect(firstCard).toBeVisible();
+  await expect.poll(async () => Math.abs(((await firstCard.boundingBox())?.width ?? Infinity) - initialWidth))
+    .toBeLessThan(12);
 });

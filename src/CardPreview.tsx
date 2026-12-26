@@ -5,12 +5,11 @@ import { formatDurationLabel } from './media';
 
 export interface CardPreviewProps {
   card: CardData;
-  className?: string;
   onOpenPreview?: (cardId: string) => void;
   showPreviewButton?: boolean;
 }
 
-export function CardPreview({ card, className = '', onOpenPreview, showPreviewButton = true }: CardPreviewProps) {
+export function CardPreview({ card, onOpenPreview, showPreviewButton = true }: CardPreviewProps) {
   const durationLabel = React.useMemo(() => formatDurationLabel(card.meta.durationSec), [card.meta.durationSec]);
   const isVideo = card.kind === 'video';
   const isImage = card.kind === 'image';
@@ -18,7 +17,7 @@ export function CardPreview({ card, className = '', onOpenPreview, showPreviewBu
   const previewLabel = card.meta.name || 'video';
 
   return (
-    <div className={`cardPreview ${isText ? 'cardPreview--text' : ''} ${isVideo ? 'cardPreview--video' : ''} ${className}`.trim()}>
+    <div className="cardPreview">
       {isImage && card.src ? <img className="cardPreview__img" src={card.src} alt="" decoding="async" draggable={false} /> : null}
 
       {isImage && onOpenPreview && showPreviewButton ? <button className="cardPreview__imageInspect" type="button" aria-label={`Enlarge ${card.meta.name || 'image'}`} title="Enlarge image"

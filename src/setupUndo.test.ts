@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SetupSnapshotV1 } from './persist';
 import {
   MAX_SETUP_UNDO_SNAPSHOTS,
@@ -105,22 +105,21 @@ describe('setup undo helpers', () => {
   });
 
   it('detects editable targets', () => {
-    const OriginalHTMLElement = (globalThis as any).HTMLElement;
-    class MockElement {}
+    class MockElement extends EventTarget {}
 
     try {
-      (globalThis as any).HTMLElement = MockElement;
+      vi.stubGlobal('HTMLElement', MockElement);
 
       const input = Object.assign(new MockElement(), { tagName: 'INPUT', isContentEditable: false });
       const div = Object.assign(new MockElement(), { tagName: 'DIV', isContentEditable: true });
       const plain = Object.assign(new MockElement(), { tagName: 'DIV', isContentEditable: false });
 
-      expect(isEditableTarget(input as unknown as EventTarget)).toBe(true);
-      expect(isEditableTarget(div as unknown as EventTarget)).toBe(true);
-      expect(isEditableTarget(plain as unknown as EventTarget)).toBe(false);
+      expect(isEditableTarget(input)).toBe(true);
+      expect(isEditableTarget(div)).toBe(true);
+      expect(isEditableTarget(plain)).toBe(false);
       expect(isEditableTarget(null)).toBe(false);
     } finally {
-      (globalThis as any).HTMLElement = OriginalHTMLElement;
+      vi.unstubAllGlobals();
     }
   });
 });
