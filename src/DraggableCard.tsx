@@ -345,7 +345,8 @@ function DraggableCardComponent({
         let previousTop = container.scrollTop;
         const tick = (time: number) => {
           if (dragScroll.current !== drag) return;
-          const dt = Math.min(32, time - lastTime) / 1000;
+          // Keep the edge speed at low frame rates, but bound jumps after a stalled tab.
+          const dt = clamp(time - lastTime, 0, 100) / 1000;
           lastTime = time;
           const rect = container.getBoundingClientRect();
           const velocity = (point: number, start: number, end: number) => {

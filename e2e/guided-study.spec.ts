@@ -27,11 +27,13 @@ async function storedStudy(page: Page) {
 async function dragTo(page: Page, card: Locator, target: Locator) {
   await card.scrollIntoViewIfNeeded();
   await target.scrollIntoViewIfNeeded();
+  await card.hover();
   const a = await card.boundingBox();
   const b = await target.boundingBox();
   if (!a || !b) throw new Error('Missing card or target');
   await dragMouseFromTo(page, { x: a.x + a.width / 2, y: a.y + a.height / 2 },
-    { x: b.x + b.width / 2, y: b.y + b.height / 2 });
+    { x: b.x + b.width / 2, y: b.y + b.height / 2 },
+    () => expect(card).toHaveClass(/isDragging/));
 }
 
 async function exportStudy(page: Page, file: string) {
@@ -504,6 +506,14 @@ test('@smoke runs the German seminar study after one project import through comp
   await expect(page.locator('.studySortPrompt')).toContainText('dass der Klimawandel wichtig ist');
   await expect(page.locator('[data-testid^="card-"]')).toHaveCount(12);
   await expectStudyImages(page);
+  // Wait for fullscreen resizing to settle before sending pointer input.
+  // Firefox can switch between native and emulated dimensions during entry.
+  await page.evaluate(() => new Promise<void>(resolve => {
+    const ready = () => { window.removeEventListener('resize', reset); resolve(); };
+    let timer = window.setTimeout(ready, 500);
+    function reset() { clearTimeout(timer); timer = window.setTimeout(ready, 500); }
+    window.addEventListener('resize', reset);
+  }));
   await page.getByRole('button', { name: 'Controls', exact: true }).click();
   await expect(page.getByRole('dialog')).toContainText('Ist die Spalte voll, springt die Karte zurück.');
   await page.getByRole('button', { name: 'Close', exact: true }).click();
