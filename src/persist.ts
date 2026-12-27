@@ -4,7 +4,7 @@ import { nanoid } from 'nanoid';
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from 'idb';
 import { normalizeDurationSec } from './media';
 import { compareStackMembers } from './stacks';
-import { normalizeStudy, normalizeStudyRound, sameStudyMaterial, studyRecordings, studyMaterialIssue, studyResultsCsv, type StudyDefinition } from './study/model';
+import { StudyDataError, normalizeStudy, normalizeStudyRound, sameStudyMaterial, studyRecordings, studyMaterialIssue, studyResultsCsv, type StudyDefinition } from './study/model';
 import {
   sessionKey,
   TEXT_CARD_COLOR_KEYS,
@@ -104,6 +104,7 @@ export type PersistedMetaV1 = {
 };
 
 export type SetupSnapshotV1 = {
+  cardW?: number;
   cardLayoutMode: CardLayoutMode;
   sortConfig: SortConfig;
   stacks: PersistedStackV1[];
@@ -660,6 +661,7 @@ function normalizeSetupSnapshot(snapshot: SetupSnapshotV1): SetupSnapshotV1 {
     snapshot.activeStageId
   );
   return {
+    ...(snapshot.cardW && Number.isFinite(snapshot.cardW) ? { cardW: snapshot.cardW } : {}),
     cardLayoutMode: normalizeCurrentCardLayoutMode(snapshot.cardLayoutMode),
     sortConfig,
     stacks: stackState.stacks,
@@ -832,7 +834,8 @@ export function normalizeRecording(recording: RecordingSession): RecordingSessio
     cardLayoutModeAtStart: normalizeCurrentCardLayoutMode(recording.cardLayoutModeAtStart),
     workflowAtStart,
     activeStageIdAtStart: requestedStageId || getDefaultActiveStageId(workflowAtStart) || undefined,
-    ...(layout ? { studyTextLayout: { promptHeight: layout.promptHeight, headerHeight: layout.headerHeight } } : {}),
+    ...(layout ? { studyTextLayout: { promptHeight: layout.promptHeight, headerHeight: layout.headerHeight,
+      ...(layout.compactTray === true ? { compactTray: true as const } : {}) } } : {}),
     surfaceLayoutVersion: recording.surfaceLayoutVersion === 2 || recording.surfaceLayoutVersion === 3 || recording.surfaceLayoutVersion === 4 ? recording.surfaceLayoutVersion : undefined,
     studyRound: normalizeStudyRound(recording.studyRound),
     cardsAtStart,
@@ -878,7 +881,7 @@ function hydrateAssetBlob(blob: Blob | ArrayBuffer, mime: string) {
   return new Blob([blob], { type: mime || 'application/octet-stream' });
 }
 
-function uniqueProjectName(base: string, existingNames: Set<string>) {
+export function uniqueProjectName(base: string, existingNames: Set<string>) {
   const trimmed = base.trim() || 'Imported Project';
   if (!existingNames.has(trimmed)) return trimmed;
   const first = `${trimmed} (copy)`;
@@ -1350,7 +1353,7 @@ export async function persistDeleteProject(projectId: string) {
   return { activeProjectId, removedAssets };
 }
 
-export async function persistGarbageCollectUnreferencedAssets() {
+export async function persistGarbageCollectUnreferencedAssets(redo: SetupSnapshotV1[] = []) {
   const db = await getDB();
   const tx = db.transaction(['boards', 'sessions', 'assets', 'setupUndo'], 'readwrite');
   const boards = tx.objectStore('boards');
@@ -1359,6 +1362,7 @@ export async function persistGarbageCollectUnreferencedAssets() {
   const setupUndo = tx.objectStore('setupUndo');
 
   const refs = await collectReferencedAssetIds(boards, sessions, setupUndo);
+  for (const snapshot of redo) collectAssetIds(snapshot.cards, refs);
   const removed = await deleteUnreferenced(assets, refs);
   await tx.done;
   return { removed };
@@ -1395,7 +1399,7 @@ export async function persistStudyRoundStart(board: PersistedBoardV1, recording:
     throw new Error('This round has already started. Reload this project.');
   }
   const issue = studyMaterialIssue(normalizedBoard.cards, [...selected, normalizedRecording], study);
-  if (issue) throw new Error(issue);
+  if (issue) throw new StudyDataError(issue);
   const id = sessionKey(recording);
   await commitWrites(tx, requests => {
     requests.push(store.add({ version: 1, id, boardId: board.id, updatedAt: Date.now(), recording: normalizedRecording }, id));
@@ -1430,7 +1434,7 @@ export async function persistExportProjectZip(projectId: string): Promise<Blob> 
 
   if (project.study) {
     const issue = studyMaterialIssue(board.cards, studyRecordings(project.study, sessions));
-    if (issue) throw new Error(issue);
+    if (issue) throw new StudyDataError(issue);
   }
   const assetIds = new Set<string>();
   collectAssetIds(board.cards, assetIds);

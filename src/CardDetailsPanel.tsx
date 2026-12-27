@@ -32,6 +32,7 @@ export type DetailsPanelContext =
       selectedCount: number;
       stackOptions: StackOption[];
       sharedStackId?: string | null;
+      onArrange?: () => void;
       onCreateStack?: () => void;
       onAddToStack?: (stackId: string) => void;
       onRemoveFromStack?: () => void;
@@ -181,7 +182,7 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
         <select id={context.kind + '-add-stack'} value={stackTarget} onChange={event => setTargetStackId(event.currentTarget.value)}>
           {addableStacks.map(option => <option key={option.id} value={option.id}>{option.name} ({option.count})</option>)}
         </select>
-        <button className="btn btn--ghost btn--tiny" type="button" onClick={() => context.onAddToStack?.(stackTarget)}>Add</button>
+        <button className="btn btn--ghost btn--tiny" type="button" title={`Add to ${addableStacks.find(option => option.id === stackTarget)?.name}`} onClick={() => context.onAddToStack?.(stackTarget)}>Add</button>
       </div>
     </div>
   ) : null;
@@ -221,19 +222,22 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
       </div>
 
       {context.kind === 'none' ? (
-        <div className="detailsPanel__empty">Select an item on the board to edit its details.</div>
+        <div className="detailsPanel__empty">Select a card or area to edit it.</div>
       ) : null}
 
       {context.kind === 'multi' ? (
         <>
           <div className="detailsPanel__empty">
             <div>{context.selectedCount} cards selected.</div>
+            {context.onArrange && <button className="btn btn--ghost btn--tiny" type="button" onClick={context.onArrange}>
+              Arrange selected loose cards
+            </button>}
           </div>
 
           {context.onCreateStack || context.onRemoveFromStack || (context.onAddToStack && context.stackOptions.length > 0) ? (
             <div className="detailsPanel__section">
               <div className="detailsPanel__field">
-                <label>Stack actions</label>
+                <span>Stack actions</span>
                 <div className="detailsPanel__inlineActions">
                   {context.onCreateStack ? (
                     <button className="btn btn--ghost btn--tiny" type="button" onClick={context.onCreateStack}>
@@ -258,7 +262,7 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
               type="button"
               onClick={context.onDeleteSelectedCards}
             >
-              <Trash2 />Delete selected
+              <Trash2 />Delete selected cards
             </button>
           </div>
         </>
@@ -383,11 +387,12 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
             <div className="detailsPanel__field">
               <label htmlFor="closed-target-tags">Allowed tags</label>
               <TagInput key={context.widget.id}
-                id="closed-target-tags"
+                id="closed-target-tags" aria-describedby="closed-tags-help"
                 placeholder="Separate tags with commas"
                 tags={context.widget.allowedTags}
                 onTags={context.onUpdateAllowedTags}
               />
+              <span className="hint" id="closed-tags-help">Leave blank to accept all cards. Otherwise, a card needs at least one matching tag.</span>
             </div>
           </div>
 
@@ -420,11 +425,11 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
           {context.card.kind === 'video' ? (
             <div className="detailsPanel__section">
               <div className="detailsPanel__field">
-                <label>Preview</label>
+                <span id="card-video-preview">Video preview</span>
                 <div className="detailsPanel__videoFrame">
                   {context.card.src ? (
                     <video
-                      className="detailsPanel__video"
+                      className="detailsPanel__video" aria-labelledby="card-video-preview"
                       src={context.card.src}
                       poster={context.card.posterSrc}
                       controls
@@ -432,10 +437,10 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
                       preload="metadata"
                     />
                   ) : (
-                    <div className="detailsPanel__videoEmpty">This video file is unavailable.</div>
+                    <div className="detailsPanel__videoEmpty">The video is missing. Check the original file.</div>
                   )}
                 </div>
-                {context.onOpenPreview ? (
+                {context.card.src && context.onOpenPreview ? (
                   <div className="detailsPanel__inlineActions">
                     <button className="btn btn--ghost btn--tiny" type="button" onClick={context.onOpenPreview}>
                       <Play />Open video
@@ -447,48 +452,18 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
           ) : null}
 
           <div className="detailsPanel__section">
-            <div className="detailsPanel__field">
-              <label htmlFor="card-meta-name">Name</label>
-              <input
-                id="card-meta-name"
-                value={context.card.meta.name}
-                {...cardMetaEditHandlers}
-                onChange={(event) => context.onUpdateMeta({ name: event.currentTarget.value })}
-              />
-            </div>
-
-            <div className="detailsPanel__field">
-              <label htmlFor="card-meta-notes">Notes</label>
-              <textarea
-                id="card-meta-notes"
-                rows={4}
-                value={context.card.meta.notes}
-                {...cardMetaEditHandlers}
-                onChange={(event) => context.onUpdateMeta({ notes: event.currentTarget.value })}
-              />
-            </div>
-
-            <div className="detailsPanel__field">
-              <label htmlFor="card-meta-tags">Tags</label>
-              <TagInput key={context.card.id}
-                id="card-meta-tags"
-                placeholder="Separate tags with commas"
-                tags={context.card.meta.tags}
-                {...cardMetaEditHandlers}
-                onTags={tags => context.onUpdateMeta({ tags })}
-              />
-            </div>
-
             {context.card.kind === 'text' ? (
               <>
                 <div className="detailsPanel__field">
                   <label htmlFor="card-meta-front-text">Text on card</label>
-                  <input
-                    id="card-meta-front-text"
+                  <textarea rows={4}
+                    id="card-meta-front-text" aria-describedby="card-text-help"
                     value={context.card.meta.frontText || ''}
                     {...cardMetaEditHandlers}
                     onChange={(event) => context.onUpdateMeta({ frontText: event.currentTarget.value })}
                   />
+                  <span className="hint" id="card-text-help">Leave blank to show the card name.</span>
+                  <button type="button" className="btn btn--ghost btn--tiny" onClick={context.onOpenPreview}><ZoomIn />Read full text</button>
                 </div>
 
                 <div className="detailsPanel__field">
@@ -508,6 +483,40 @@ export function CardDetailsPanel({ context, isDrawer = false, floating = false, 
                 </div>
               </>
             ) : null}
+            <div className="detailsPanel__field">
+              <label htmlFor="card-meta-name">Name</label>
+              <input
+                id="card-meta-name"
+                value={context.card.meta.name}
+                {...cardMetaEditHandlers}
+                onChange={(event) => context.onUpdateMeta({ name: event.currentTarget.value })}
+              />
+            </div>
+
+            <div className="detailsPanel__field">
+              <label htmlFor="card-meta-notes">Notes</label>
+              <textarea
+                id="card-meta-notes" aria-describedby="card-notes-help"
+                rows={4}
+                value={context.card.meta.notes}
+                {...cardMetaEditHandlers}
+                onChange={(event) => context.onUpdateMeta({ notes: event.currentTarget.value })}
+              />
+              <span className="hint" id="card-notes-help">Project exports include these notes.</span>
+            </div>
+
+            <div className="detailsPanel__field">
+              <label htmlFor="card-meta-tags">Tags</label>
+              <TagInput key={context.card.id}
+                id="card-meta-tags"
+                placeholder="Separate tags with commas"
+                tags={context.card.meta.tags}
+                {...cardMetaEditHandlers}
+                onTags={tags => context.onUpdateMeta({ tags })}
+              />
+            </div>
+
+
           </div>
 
           <div className="detailsPanel__section">

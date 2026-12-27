@@ -39,3 +39,26 @@ export function isEditableTarget(target: EventTarget | null) {
   const tag = target.tagName;
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 }
+
+export function setupChange(before: SetupSnapshotV1, after: SetupSnapshotV1) {
+  if (before.cards.length !== after.cards.length) {
+    const adding = before.cards.length < after.cards.length;
+    const ids = new Set((adding ? before : after).cards.map(c => c.id));
+    return { label: adding ? 'add cards' : 'delete cards', id: (adding ? after : before).cards.find(c => !ids.has(c.id))?.id };
+  }
+  if (before.sortConfig.type !== after.sortConfig.type) return { label: 'change sort type' };
+  if (before.stacks.length !== after.stacks.length) return { label: 'change stacks' };
+  if (before.stacks.some((stack, i) => stack.name !== after.stacks[i].name)) return { label: 'rename stack' };
+  if (before.cardW && after.cardW && before.cardW !== after.cardW) return { label: 'resize cards' };
+  if (before.sortConfig.zoomEnabled !== after.sortConfig.zoomEnabled) return { label: 'zoom setting' };
+  if (before.sortConfig.startInFullscreen !== after.sortConfig.startInFullscreen) return { label: 'full screen setting' };
+  if (before.sortConfig.stacksEnabled !== after.sortConfig.stacksEnabled) return { label: 'stack setting' };
+  if (before.cardLayoutMode !== after.cardLayoutMode) return { label: 'change card layout' };
+  const changed = after.cards.find((card, i) => !isStructurallyEqual(card, before.cards[i]));
+  const old = changed && before.cards.find(c => c.id === changed.id);
+  if (!changed || !old) return { label: 'setup change' };
+  if (old.sizeScale !== changed.sizeScale) return { label: 'resize card', id: changed.id };
+  const label = !isStructurallyEqual(changed.meta, old.meta) ? 'edit card' :
+    changed.x !== old.x || changed.y !== old.y ? 'move card' : 'change card';
+  return { label, id: changed.id };
+}

@@ -15,15 +15,32 @@ export function CardPreview({ card, onOpenPreview, showPreviewButton = true }: C
   const isImage = card.kind === 'image';
   const isText = card.kind === 'text';
   const previewLabel = card.meta.name || 'video';
+  const textRef = React.useRef<HTMLSpanElement>(null);
+  const [clipped, setClipped] = React.useState(false);
+
+  React.useLayoutEffect(() => {
+    const text = textRef.current;
+    const frame = text?.parentElement;
+    if (!isText || !text || !frame || !onOpenPreview) return;
+    const measure = () => setClipped(text.offsetTop < 0 || text.offsetTop + text.offsetHeight > frame.clientHeight);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(frame);
+    observer.observe(text);
+    return () => observer.disconnect();
+  }, [isText, onOpenPreview]);
 
   return (
     <div className="cardPreview">
       {isImage && card.src ? <img className="cardPreview__img" src={card.src} alt="" decoding="async" draggable={false} /> : null}
 
-      {isImage && onOpenPreview && showPreviewButton ? <button className="cardPreview__imageInspect" type="button" aria-label={`Enlarge ${card.meta.name || 'image'}`} title="Enlarge image"
+      {(isImage || isText) && onOpenPreview && showPreviewButton ? <button
+        className={isText && clipped ? 'cardPreview__fullText' : 'cardPreview__imageInspect'}
+        type="button" aria-label={`${isText ? 'Full text of' : 'Enlarge'} ${card.meta.name || card.kind}`} title={isText ? 'Read full text' : 'Enlarge image'}
         onPointerDown={event => event.stopPropagation()}
         onClick={event => { event.preventDefault(); event.stopPropagation(); onOpenPreview(card.id); }}>
-        <ZoomIn />
+        {isText && clipped ? 'Full text' : <ZoomIn />}
       </button> : null}
 
       {isVideo ? (
@@ -66,7 +83,8 @@ export function CardPreview({ card, onOpenPreview, showPreviewButton = true }: C
 
       {isText ? (
         <div className={`cardPreview__text cardPreview__text--${card.meta.color || 'slate'}`}>
-          <span>{card.meta.frontText || card.meta.name}</span>
+          <span ref={textRef}>{card.meta.frontText || card.meta.name}</span>
+          {clipped && onOpenPreview && !showPreviewButton ? <span className="cardPreview__clipped" aria-hidden>Full text</span> : null}
         </div>
       ) : null}
     </div>

@@ -40,7 +40,7 @@ describe('App project creation', () => {
     expect((screen.getByRole('button', { name: 'Start sorting' }) as HTMLButtonElement).disabled).toBe(true);
     expect(await screen.findByText('Add at least one card to begin.')).toBeTruthy();
     expect(screen.getByText('Your board is empty')).toBeTruthy();
-    expect(screen.getByText('Add a text card, image, or video to get started.')).toBeTruthy();
+    expect(screen.getByText('Drop images or videos here, or choose Text card in the sidebar.')).toBeTruthy();
 
     // Choosing a blank project never loads the optional demo library.
     expect(globalThis.fetch).not.toHaveBeenCalled();
@@ -50,13 +50,38 @@ describe('App project creation', () => {
     expect((await persist.persistListProjects()).map(p => p.id).sort()).toEqual([first.id, second.id].sort());
   }, 10000);
 
+  it('keeps new project names distinct after another project is deleted', async () => {
+    const { default: App } = await import('./App');
+    render(<App />);
+    await userEvent.click(await screen.findByRole('button', {name: /Start with a blank/}));
+    const menu = async (name: string) => {
+      await waitFor(() => {
+        const trigger = screen.getByRole('button', {name: 'Project menu'}) as HTMLButtonElement;
+        expect(trigger.title).toBe(name);
+        expect(trigger.disabled).toBe(false);
+      });
+      await userEvent.click(screen.getByRole('button', {name: 'Project menu'}));
+    };
+    await menu('Project 1');
+    await userEvent.click(screen.getByRole('button', { name: 'New' }));
+    await menu('Project 2');
+    await userEvent.selectOptions(screen.getByLabelText('Select project'), screen.getByRole('option', {name:'Project 1'}));
+    await menu('Project 1');
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    await menu('Project 2');
+    await userEvent.click(screen.getByRole('button', { name: 'New' }));
+    await menu('Project 3');
+    expect(screen.getAllByRole('option').map(option => option.textContent).sort()).toEqual(['Project 2', 'Project 3']);
+  }, 15000);
+
   it('returns to the welcome choices when the optional demo library fails', async () => {
     const { default: App } = await import('./App');
     render(<App />);
     const welcome = await screen.findByRole('dialog', { name: 'Welcome to SortBoard' }, { timeout: 5000 });
     await userEvent.click(within(welcome).getByRole('button', { name: /Start with a demo project/ }));
     const demos = await screen.findByRole('dialog', { name: 'Demo projects' }, { timeout: 5000 });
-    expect(await within(demos).findByRole('alert')).toBeTruthy();
+    expect((await within(demos).findByRole('alert')).textContent).toContain('Check your connection and try again.');
     await userEvent.click(within(demos).getByRole('button', { name: 'Back to welcome' }));
     await screen.findByRole('dialog', { name: 'Welcome to SortBoard' });
     const persist = await import('./persist');

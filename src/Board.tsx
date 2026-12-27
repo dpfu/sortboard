@@ -6,8 +6,8 @@ import { LocateFixed, Pencil } from 'lucide-react';
 import type { CameraFrameSource, CardData, CardLayoutMode, Mode } from './types';
 import { boardPanGutter, type CameraView } from './camera';
 import { useBoardPan } from './useBoardPan';
-import { DraggableCard, type ResizeStartPayload } from './DraggableCard';
-import { isSupportedMediaFile } from './utils';
+import { cardLabel, DraggableCard, type ResizeStartPayload } from './DraggableCard';
+import './board-interaction.css';
 import { getCardDimensions } from './cardLayout';
 import { getQSortCardDisplayDimensions, getSurfaceCardDimensions, type QSortCanvasSurfaceView, type StageSurfaceScene } from './stageSurface';
 
@@ -22,6 +22,8 @@ export interface StackBadgeView {
   z: number;
   isSelected?: boolean;
 }
+
+const stackHint = 'Tab to another card and press Shift+Enter to group them. Esc cancels.';
 
 type KeyboardDirection = 'left' | 'right' | 'up' | 'down';
 
@@ -41,6 +43,7 @@ type KeyboardDropTarget = {
 export interface BoardProps {
   mode: Mode;
   cards: CardData[];
+  stacksEnabled?: boolean;
   stackBadges?: StackBadgeView[];
   stackDropPreview?: { x: number; y: number; w: number; h: number; label: string } | null;
   onRenameStack?: (stackId: string, name: string) => void;
@@ -59,7 +62,7 @@ export interface BoardProps {
   boardRef: React.RefObject<HTMLDivElement>;
   dragEnabled: boolean;
   onBringToFront: (id: string) => void;
-  onMoveEnd: (id: string, newX: number, newY: number, dropPoint?: { x: number; y: number }) => boolean | void;
+  onMoveEnd: (id: string, newX: number, newY: number, dropPoint?: { x: number; y: number }, stackTargetId?: string | null) => boolean | void;
   onResizeStart?: (id: string, pointer: ResizeStartPayload) => void;
   onSelectCard?: (id: string, options?: { toggle?: boolean }) => void;
   onSelectStack?: (stackId: string) => void;
@@ -197,6 +200,7 @@ export const boardKeyboardTestUtils = {
 export function Board({
   mode,
   cards,
+  stacksEnabled,
   stackBadges,
   stackDropPreview,
   onRenameStack,
@@ -232,8 +236,14 @@ export function Board({
   onOpenPreview,
 }: BoardProps) {
   const [editingStackId, setEditingStackId] = React.useState<string | null>(null);
+  const [targetsAbove, setTargetsAbove] = React.useState(false);
   const [isFileOver, setIsFileOver] = React.useState(false);
-  const [keyboardAnnouncement, setKeyboardAnnouncement] = React.useState('');
+  const restoreStackFocus = React.useRef<string | null>(null);
+  const [stackSourceId, setStackSourceId] = React.useState<string | null>(null);
+  const canGroup = mode === 'sort' && !surfaceScene && stacksEnabled && dragEnabled;
+  const [keyboardAnnouncement, announce] = React.useReducer(
+    (previous: { text: string; key: number }, text: string) => ({ text, key: previous.key + 1 }), { text: '', key: 0 }
+  );
   const [lassoRect, setLassoRect] = React.useState<{ x0: number; y0: number; x1: number; y1: number; append: boolean } | null>(null);
   const lassoPointerIdRef = React.useRef<number | null>(null);
   const badgeDragRef = React.useRef<{ pointerId: number; stackId: string } | null>(null);
@@ -267,6 +277,8 @@ export function Board({
     return next;
   }, [baseCardWidth, cardLayoutMode, cards, liftedCardDimsById, liftedCardIdSet, qSortSurface, surfaceScene]);
   const keyboardTargets = React.useMemo(() => keyboardDropTargets(surfaceScene, studyPrompt), [surfaceScene, studyPrompt]);
+  const looseTargets = mode === 'sort' && surfaceScene?.cardFrame
+    ? surfaceScene.surfaces.filter(surface => surface.kind === 'sink') : [];
   const cardsRef = React.useRef(cards);
   const cardDimsByIdRef = React.useRef(cardDimsById);
   const keyboardTargetsRef = React.useRef(keyboardTargets);
@@ -280,8 +292,39 @@ export function Board({
     [keyboardTargets]
   );
 
+  React.useEffect(() => {
+    if (!stackSourceId) return;
+    // Some browsers consume Escape when they leave fullscreen.
+    const clearOnExit = () => {
+      if (document.fullscreenElement) return;
+      setStackSourceId(null);
+      announce('Grouping cancelled.');
+    };
+    document.addEventListener('fullscreenchange', clearOnExit);
+    return () => document.removeEventListener('fullscreenchange', clearOnExit);
+  }, [stackSourceId]);
+
+  const handleKeyboardStack = React.useCallback((id: string) => {
+    const target = cardsRef.current.find(card => card.id === id);
+    if (!target) return;
+    if (!stackSourceId) {
+      setStackSourceId(id);
+      announce(`Selected ${cardLabel(target)}. ${stackHint}`);
+      return;
+    }
+    const source = cardsRef.current.find(card => card.id === stackSourceId);
+    setStackSourceId(null);
+    if (!source || id === source.id) { announce('Grouping cancelled.'); return; }
+    if (source.stackId && source.stackId === target.stackId) { announce('These cards are already in the same stack.'); return; }
+    const from = cardDimsByIdRef.current.get(source.id)!;
+    const to = cardDimsByIdRef.current.get(id)!;
+    onDragTraceStart?.(source.id, source.x, source.y, 'keyboard');
+    const moved = onMoveEnd(source.id, target.x + (to.w - from.w) / 2, target.y + (to.h - from.h) / 2, undefined, id);
+    announce(moved ? `Grouped ${cardLabel(source)} with ${cardLabel(target)}.` : 'Could not create the stack. Try a different card.');
+  }, [stackSourceId, onDragTraceStart, onMoveEnd]);
+
   const handleCardKeyboardMove = React.useCallback(
-    (id: string, direction: KeyboardDirection) => {
+    (id: string, direction: KeyboardDirection, detach = false) => {
       if (mode !== 'sort' || !dragEnabled) return;
       const currentCards = cardsRef.current;
       const currentTargets = keyboardTargetsRef.current;
@@ -307,14 +350,18 @@ export function Board({
         const dx = direction === 'left' ? -step : direction === 'right' ? step : 0;
         const dy = direction === 'up' ? -step : direction === 'down' ? step : 0;
         onDragTraceStart?.(id, card.x, card.y, 'keyboard');
-        const moved = onMoveEnd(id, card.x + dx, card.y + dy);
-        setKeyboardAnnouncement(moved ? `Moved ${card.meta.name}.` : `${card.meta.name} cannot move farther in that direction.`);
+        setStackSourceId(null);
+        const moved = onMoveEnd(id, card.x + dx, card.y + dy, undefined, detach ? null : undefined);
+        const subject = card.stackId && !detach ? stackBadges?.find(badge => badge.stackId === card.stackId)?.name ?? cardLabel(card) : cardLabel(card);
+        announce(moved
+          ? `Moved ${subject} ${direction}${detach ? ' and out of the stack' : ''}.`
+          : `${subject} cannot move farther ${direction}.`);
         restoreCardFocus();
         return;
       }
       const target = nextKeyboardDropTarget(currentTargets, card, dims.w, dims.h, direction);
       if (!target) {
-        setKeyboardAnnouncement(`${card.meta.name} has no available area in that direction.`);
+        announce(`No available place for ${cardLabel(card)} in that direction. Try another arrow key.`);
         return;
       }
 
@@ -345,21 +392,21 @@ export function Board({
           }
         }
         if (!Number.isFinite(bestOverlap)) {
-          setKeyboardAnnouncement(`No room for ${card.meta.name} in ${target.label}.`);
+          announce(`No room for ${cardLabel(card)} in ${target.label}.`);
           return;
         }
       }
       onDragTraceStart?.(id, card.x, card.y, 'keyboard');
       const moved = onMoveEnd(id, destination.x, destination.y, { x: destination.x + dims.w / 2, y: destination.y + dims.h / 2 });
-      setKeyboardAnnouncement(
-        moved ? `Moved ${card.meta.name} to ${target.label}.` : `${card.meta.name} cannot move to ${target.label}.`
+      announce(
+        moved ? `Moved ${cardLabel(card)} to ${target.label}.` : `${cardLabel(card)} cannot move to ${target.label}.`
       );
 
       // Reflow can move the card and horizontally distant Q buckets can be outside
       // the viewport. Keep the user's context and keyboard focus on the moved card.
       restoreCardFocus();
     },
-    [baseCardWidth, cardLayoutMode, dragEnabled, mode, onDragTraceStart, onMoveEnd, surfaceScene?.cardFrame]
+    [baseCardWidth, cardLayoutMode, dragEnabled, mode, onDragTraceStart, onMoveEnd, stackBadges, surfaceScene?.cardFrame]
   );
 
   React.useEffect(() => {
@@ -465,7 +512,7 @@ export function Board({
       if (!hasFiles) return;
       e.preventDefault();
       setIsFileOver(false);
-      const files = Array.from(e.dataTransfer.files || []).filter(isSupportedMediaFile);
+      const files = Array.from(e.dataTransfer.files || []);
       if (files.length > 0) onFilesAdded?.(files);
     },
     [mode, onFilesAdded]
@@ -665,12 +712,26 @@ export function Board({
     <div
       ref={boardRef}
       data-testid="board-root"
+      onFocus={event => {
+        if (mode === 'end' || !event.target.matches(':focus-visible')) return;
+        event.target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      }}
+      onKeyDown={event => {
+        if (stackSourceId && event.key === 'Escape') {
+          event.preventDefault();
+          setStackSourceId(null);
+          announce('Grouping cancelled.');
+        }
+      }}
+      onBlur={event => {
+        if (stackSourceId && !event.currentTarget.contains(event.relatedTarget)) setStackSourceId(null);
+      }}
       tabIndex={-1}
       role="region"
       aria-label="Sorting board"
       data-board-background
       {...pan.handlers}
-      className={`board ${mode === 'setup' ? 'board--setup' : 'board--sort'} ${
+      className={`board ${mode === 'sort' ? 'board--live' : ''} ${mode === 'setup' ? 'board--setup' : 'board--sort'} ${
         hasSetupSelection ? 'board--hasSelection' : ''
       } ${isFileOver ? 'board--fileover' : ''} ${
         worldSize && panEnabled ? 'board--cameraPannable' : ''
@@ -688,6 +749,10 @@ export function Board({
         // In free replay the camera is controlled. Feed back the settled pan
         // once, so an earlier scroll cannot overwrite the release position.
         if (mode === 'end' && pan.panning) return;
+        if (looseTargets.length) {
+          const last = looseTargets[looseTargets.length - 1];
+          setTargetsAbove(currentTarget.scrollTop + 112 >= last.y + last.h);
+        }
         const placed = placedScrollRef.current;
         placedScrollRef.current = null;
         if (placed?.left !== currentTarget.scrollLeft || placed.top !== currentTarget.scrollTop) emitCameraView('pan');
@@ -695,7 +760,7 @@ export function Board({
     >
       {isFileOver && mode === 'setup' ? (
         <div className="fileOverlay" aria-hidden>
-          <div className="fileOverlay__inner">Drop images or videos to add cards</div>
+          <div className="fileOverlay__inner">Drop images or videos here to create cards</div>
         </div>
       ) : null}
 
@@ -708,19 +773,21 @@ export function Board({
             className={`boardCanvas ${surfaceScene?.stageKind === 'qsort' ? 'boardCanvas--qsort' : ''} ${surfaceScene?.cardFrame ? 'boardCanvas--loose' : ''}`}
             style={canvasStyle}
           >
-        <p className="srOnly" id="setup-card-keyboard-help">
-          {panEnabled ? 'Press Enter to select this card. Hold Space and drag to pan the board.' : 'Press Enter or Space to select this card.'} Hold Shift to add or remove it from the selection.
-        </p>
-        <p className="srOnly" id="sort-card-keyboard-help">
-          Use the arrow keys to move this card. {panEnabled ? 'Hold Space and drag to pan the board.' : ''}
-        </p>
+        {mode === 'setup' ? <p className="srOnly" id="setup-card-keyboard-help">
+          Press Enter to select this card, Shift+Enter to add or remove it from the selection, or Alt+Enter to preview it.
+        </p> : mode === 'sort' ? <p className="srOnly" id="sort-card-keyboard-help">
+          {stackSourceId ? 'Press Shift+Enter on the second card to group them. Esc cancels.' : <>
+            Use the arrow keys to move. Press Enter to preview.
+            {canGroup && ' Shift+Enter selects a card for grouping. Shift+arrow moves one card out of a stack.'}
+          </>}
+        </p> : null}
         <p className="srOnly" role="status" aria-live="polite" aria-atomic="true">
-          {keyboardAnnouncement}
+          <span key={keyboardAnnouncement.key}>{keyboardAnnouncement.text}</span>
         </p>
         {mode === 'setup' && cards.length === 0 && !surfaceScene ? (
           <div className="boardEmptyState" role="status">
             <div className="boardEmptyState__title">Your board is empty</div>
-            <div className="boardEmptyState__text">Add a text card, image, or video to get started.</div>
+            <div className="boardEmptyState__text">Drop images or videos here, or choose Text card in the sidebar.</div>
           </div>
         ) : null}
 
@@ -865,12 +932,12 @@ export function Board({
                   <div>
                     <div className="boardQSort__distributionTitle">{surface.lanes.length === 1 ? surface.title : 'Rank the cards'}</div>
                     {!surface.layoutVersion ? <div className="boardQSort__distributionHelp">
-                      Drag from either tray into an empty slot.
+                      Drag a card to an empty place on the scale.
                     </div> : null}
                   </div>
                   {surface.layoutVersion ? <div className={`boardQSort__status ${surface.buckets.some(bucket => bucket.state === 'full') ? 'is-full' : ''}`} role="status">
                     {surface.buckets.some(bucket => bucket.state === 'full')
-                      ? 'Column full — choose another place'
+                      ? 'Column full. Choose another column.'
                       : `${surface.buckets.reduce((total, bucket) => total + bucket.count, 0)} of ${surface.count} placed`}
                   </div> : null}
                 </div>
@@ -926,6 +993,14 @@ export function Board({
           );
         })}
 
+        {targetsAbove && looseTargets.length > 0 && (
+          <button type="button" className="boardReturnTargets"
+            style={{ marginLeft: looseTargets[0].x, width: surfaceScene!.canvasW - looseTargets[0].x - 24 }}
+            onClick={() => { if (boardRef.current) boardRef.current.scrollTop = 0; }}>
+            <strong><span aria-hidden>↑ </span>{surfaceScene?.stageKind === 'presort' ? 'Show groups' : 'Show categories'}</strong>
+            {looseTargets.map(target => <span key={target.surfaceId}>{target.title} ({target.capacityLabel || target.count})</span>)}
+          </button>
+        )}
         {stackDropPreview ? <div className="stackDropPreview" role="status" style={{ left: stackDropPreview.x - 8, top: stackDropPreview.y - 8, width: stackDropPreview.w + 16, height: stackDropPreview.h + 16 }}><span>{stackDropPreview.label}</span></div> : null}
         {stackBadges?.map((badge) => (
           <div
@@ -938,11 +1013,20 @@ export function Board({
               <div key={edge} className={`stackHalo__edge stackHalo__edge--${edge}`} aria-hidden {...stackHandlers(badge.stackId)} />
             ))}
             {editingStackId === badge.stackId && onRenameStack ? <StackNameInput name={badge.name}
-              onCommit={name => onRenameStack(badge.stackId, name)} onClose={() => setEditingStackId(null)} /> : <button
+              onCommit={name => onRenameStack(badge.stackId, name)} onClose={restore => {
+                if (restore) restoreStackFocus.current = badge.stackId;
+                setEditingStackId(null);
+              }} /> : <button
+              ref={button => {
+                if (button && restoreStackFocus.current === badge.stackId) {
+                  restoreStackFocus.current = null;
+                  button.focus();
+                }
+              }}
               className="stackHalo__handle"
               type="button"
-              aria-label={`Stack with ${badge.count} cards`}
-              title={onRenameStack ? `${badge.name} · Double-click to rename` : badge.name}
+              aria-label={`Stack with ${badge.count} cards, ${badge.name}`}
+              title={onRenameStack ? `${badge.name} (double-click or press F2 to rename)` : badge.name}
               tabIndex={onRenameStack || onSelectStack ? 0 : -1}
               onDoubleClick={() => { if (onRenameStack) setEditingStackId(badge.stackId); }}
               onKeyDown={event => {
@@ -979,14 +1063,16 @@ export function Board({
               coordinateScale={cameraScale}
               dragConstraintsRef={worldSize ? cameraLayoutRef : canvasRef}
               fixedCanvas={surfaceScene || undefined}
-              scrollContainerRef={qSortSurface && mode === 'sort' ? boardRef : undefined}
+              scrollContainerRef={surfaceScene && mode === 'sort' ? boardRef : undefined}
               onBringToFront={onBringToFront}
               onMoveEnd={onMoveEnd}
               onResizeStart={onResizeStart}
               onSelectCard={onSelectCard}
+              markedForStack={stackSourceId === card.id}
+              onKeyboardStack={canGroup ? handleKeyboardStack : undefined}
               onKeyboardMove={mode === 'sort' && dragEnabled ? handleCardKeyboardMove : undefined}
               keyboardDescriptionId={mode === 'setup' ? 'setup-card-keyboard-help' : mode === 'sort' ? 'sort-card-keyboard-help' : undefined}
-              locationLabel={getCardLocationLabel(card, dims.w, dims.h)}
+              locationLabel={card.stackId ? stackBadges?.find(badge => badge.stackId === card.stackId)?.name : getCardLocationLabel(card, dims.w, dims.h)}
               onDragTraceStart={onDragTraceStart}
               onDragTraceSample={onDragTraceSample}
               onOpenPreview={onOpenPreview}
@@ -998,6 +1084,7 @@ export function Board({
         </div>
       </div>
     </div>
+    {stackSourceId && <div className="boardStackHint" aria-hidden>{stackHint}</div>}
     {worldSize && panEnabled && mode !== 'end' ? (
       <div className="boardPanHelp">
         <button type="button" onClick={() => {

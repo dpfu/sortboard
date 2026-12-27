@@ -10,7 +10,7 @@ export function closedSortIssue(cards: CardData[], categories: CategoryWidgetDat
   const limits = categories.map(category => category.capacityMode === 'limited' ? category.capacity ?? 1 : cards.length);
   const total = limits.reduce((sum, limit) => sum + limit, 0);
   if (total < cards.length) {
-    return `The categories have ${countLabel(total, 'place')} for ${countLabel(cards.length, 'card')}. Increase a capacity before starting.`;
+    return `The categories have ${countLabel(total, 'place')} for ${countLabel(cards.length, 'card')}. Select a category and increase “Max cards”.`;
   }
   if (categories.every(category => !category.allowedTags.length)) return null;
   const choices = cards.map(card => categories.flatMap((category, i) => acceptsTags(category, card) ? [i] : []));
@@ -39,7 +39,7 @@ export function closedSortIssue(cards: CardData[], categories: CategoryWidgetDat
     return false;
   }
   return choices.every((_, i) => place(i, new Set())) ? null :
-    'The allowed tags and category capacities leave too few matching places. Increase a capacity or change the allowed tags.';
+    'Some cards have too few matching places. Increase “Max cards” in a matching category or change its allowed tags.';
 }
 
 export function sortSetupIssue(cards: CardData[], workflow: SortWorkflowData, type: SortType, studyCapacity?: number) {
@@ -55,7 +55,7 @@ export function sortSetupIssue(cards: CardData[], workflow: SortWorkflowData, ty
     const stage = workflow.stages.find(s => s.kind === 'qsort');
     const capacity = studyCapacity ?? getQSortWidget(workflow, stage?.id)!.buckets.reduce((sum, b) => sum + b.capacity, 0);
     if (studyCapacity === undefined ? capacity < cards.length : capacity !== cards.length) {
-      return `The distribution has ${countLabel(capacity, 'place')} for ${countLabel(cards.length, 'card')}. Open the Q-Sort design editor and fit the distribution.`;
+      return `The grid has ${countLabel(capacity, 'place')} for ${countLabel(cards.length, 'card')}. Choose “${studyCapacity === undefined ? 'Set up tasks and rounds' : 'Edit Q-Sort design'}”, then “Fit to ${cards.length} cards”.`;
     }
   }
   return null;

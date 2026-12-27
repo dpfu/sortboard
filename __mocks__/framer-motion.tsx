@@ -11,6 +11,7 @@ type MotionProps = HTMLAttributes<HTMLDivElement> & {
   dragElastic?: unknown;
   transition?: unknown;
   whileDrag?: unknown;
+  onAnimationComplete?: unknown;
 };
 
 export const motion = {
@@ -18,7 +19,7 @@ export const motion = {
     animate, initial: _initial, drag: _drag, dragControls: _controls, dragListener: _listener,
     dragConstraints: _constraints, dragMomentum: _momentum, dragElastic: _elastic,
     transition: _transition, whileDrag: _whileDrag, onDrag: _move, onDragStart: _start,
-    onDragEnd: _end, ...props
+    onDragEnd: _end, onAnimationComplete: _complete, ...props
   }, ref) => <div {...props} ref={ref} data-replay-x={animate?.x} data-replay-y={animate?.y} />),
 };
 

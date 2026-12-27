@@ -154,6 +154,8 @@ describe('App setup details panel', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Add category' }));
 
     expect(screen.getByLabelText('Name')).toBeTruthy();
+    const tags = screen.getByLabelText('Allowed tags');
+    expect(document.getElementById(tags.getAttribute('aria-describedby')!)?.textContent).toContain('at least one matching tag');
     expect(view.container.querySelector('.detailsPanel--drawer')).toBeNull();
     expect(view.container.querySelector('.detailsPanel--floating')).toBeTruthy();
     await userEvent.click(screen.getByRole('button', { name: 'Close' }));
@@ -223,7 +225,7 @@ describe('App setup details panel', () => {
     await userEvent.type(nameInput, 'xyz');
     expect(nameInput.value).toBe(`${original}xyz`);
 
-    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Undo\b/ }));
     await waitFor(() => {
       expect((screen.getByLabelText('Name') as HTMLInputElement).value).toBe(original);
     });
@@ -269,9 +271,9 @@ describe('App setup details panel', () => {
       });
     }
     await expectSaved('Priority A', 'rose');
-    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Undo\b/ }));
     await expectSaved('Priority A', 'slate');
-    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Undo\b/ }));
     await expectSaved(createdCardName, 'slate');
   });
 

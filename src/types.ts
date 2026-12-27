@@ -231,7 +231,7 @@ export interface StackKeyframe {
   cards: Array<Pick<CardData, 'id' | 'stackId' | 'stackOrder' | 'z'>>;
 }
 
-export type StudyTextLayout = { promptHeight: number; headerHeight: number };
+export type StudyTextLayout = { promptHeight: number; headerHeight: number; compactTray?: true };
 
 export interface RecordingSession {
   studyTextLayout?: StudyTextLayout;

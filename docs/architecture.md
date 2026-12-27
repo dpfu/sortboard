@@ -98,13 +98,13 @@ In `sessions.json`, each row contains a `recording`. Times on the replay axis us
 | `events[].type` | Additional markers at `tMs`, selectable in **View → Recorded events**. They never assign cards or change scores. |
 | `preview-open`, `preview-close` | The media preview for `cardId` opened or closed during sorting. Playback does not reopen it. |
 | `drop-rejected`, `drop-unchanged` | A rejected attempt or a release leaving placement unchanged. The event stores card ID, input method and attempted path. The board keeps its committed position. |
-| `pause`, `resume` | A saved study pause or resumption of an interrupted sort, with an ISO wall-clock timestamp in `at`. A reload alone does not establish a pause time. |
+| `pause`, `resume` | A saved pause or resumption of an interrupted sort, with an ISO wall-clock timestamp in `at`. A reload alone does not establish a pause time. |
 
 A recording is a sampled interaction history. It cannot measure gaze, reasons for a pause, exact pointer travel or how much of a video was watched. No audio or screen capture is recorded. Older recordings without event data or hold samples retain the limits of their original traces.
 
 ### Playback geometry
 
-New study rounds save the measured heading and column header heights in `recording.studyTextLayout`. Setup measures the first prompt at the preview width. Each round measures its own prompt at the initial sorting width. The same geometry drives card layout, hit testing, resume and playback after a ZIP transfer. Older recordings retain the original 72 px prompt and 64 px column headers. Text can scroll within these bounds if needed.
+New study rounds save the measured heading and column header heights in `recording.studyTextLayout`. Setup measures the first prompt at the preview width. Each round measures its own prompt at the initial sorting width. The same geometry drives card layout, hit testing, resume and playback after a ZIP transfer. New recordings set `studyTextLayout.compactTray` to fit the first scoring row on shorter screens where possible. Recordings without the flag keep 104 px study tray cells. Recordings without measured text retain the original 72 px prompt and 64 px column headers. Text can scroll within these bounds if needed.
 
 Replay uses the same board renderer as live sorting and never writes replay poses back to the prepared board.
 
@@ -114,4 +114,4 @@ Open-sort panning changes the camera, never card coordinates. The camera frame i
 
 Camera-only updates request a recording checkpoint after a gesture or a 150 ms pause, and once per second during continuous movement. A small synchronous session-storage journal retains the uncommitted camera tail for same-tab reload recovery; it is cleared only after the corresponding IndexedDB write succeeds. If journal storage is unavailable, recording writes remain eager. Completed card actions and stage changes still save immediately. Finishing, exporting, and page lifecycle events flush the latest recording; discarding a session cancels its pending checkpoint and removes its journal.
 
-In the live Q-Sort grid, dragging near a board edge scrolls that container. Pointer movement and scroll displacement are combined for the card position, drop hit-testing and trace samples. A bottom gutter lets the last slot move clear of the scroll activation band. Drag end, cancellation and unmount stop the animation loop. Replay does not run drag scrolling.
+In Closed sort, Pre-Sort and the live Q-Sort grid, dragging near a board edge scrolls that container. Pointer movement and scroll displacement are combined for the card position, drop hit-testing and trace samples. A bottom gutter lets the last slot move clear of the scroll activation band. Drag end, cancellation and unmount stop the animation loop. Replay does not run drag scrolling.

@@ -83,7 +83,7 @@ test('batches camera checkpoints without dropping samples through finish, export
   expect(writes.firstWriteMs).toBeLessThan(1400);
   expect(writes.sessions).toBeLessThan(8);
   expect(writes.projects).toBeLessThan(8);
-  await page.getByRole('button', { name: 'Finish sorting', exact: true }).click();
+  await handleDialog(page, () => page.getByRole('button', { name: 'Finish sorting', exact: true }).click(), { messageIncludes: 'without moving' });
   await expect(page.getByText('Result', { exact: true })).toBeVisible();
   const zipPath = await exportProjectZip(page, testInfo.outputDir, 'camera.sortboard.zip');
   const zip = await JSZip.loadAsync(fs.readFileSync(zipPath));
@@ -123,8 +123,8 @@ test('keeps eager recording saves when recovery storage is unavailable', async (
 test('does not resurrect a discarded recording from a pending camera checkpoint', async ({ page }) => {
   await startOpen(page);
   await observePan(page, 200);
-  await handleDialog(page, () => page.getByRole('button', { name: 'Leave sorting' }).click(), {
-    messageIncludes: 'This unfinished session will not be available for replay.',
+  await handleDialog(page, () => page.getByRole('button', { name: 'Discard this sort' }).click(), {
+    messageIncludes: 'You will lose your progress and cannot replay it.',
   });
   await waitForAppReady(page);
   expect(await journalCount(page)).toBe(0);
@@ -134,4 +134,33 @@ test('does not resurrect a discarded recording from a pending camera checkpoint'
   await page.reload();
   await waitForAppReady(page);
   await expect(page.getByRole('button', { name: 'Recordings (0)' })).toBeVisible();
+});
+
+test('keeps the intervening scroll when pointer release is processed in the same turn', async ({page}) => {
+  await startOpen(page);
+  const initial = (await storedRecording(page))!.cameraTrack!.at(-1)!;
+  await page.getByTestId('board-root').evaluate(board => {
+    // Force immediate writes so the first render after release is persisted.
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key.startsWith('sortboard.pending-camera.')) throw new DOMException('Unavailable', 'QuotaExceededError');
+      return save.call(this, key, value);
+    };
+    // These synthetic pointer events have no native capture target.
+    Object.defineProperty(board, 'setPointerCapture', { value: () => {}, configurable: true });
+    const fire = (type: string, clientX: number) => board.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, button: 1, buttons: type === 'pointerup' ? 0 : 4, pointerId: 77, pointerType: 'mouse', clientX, clientY: 300,
+    }));
+    fire('pointerdown', 700);
+    fire('pointermove', 650);
+    board.dispatchEvent(new Event('scroll'));
+    fire('pointerup', 600);
+    Reflect.deleteProperty(board, 'setPointerCapture');
+  });
+  const expected = [initial.centerX + 50, initial.centerX + 100];
+  const savedCenters = async () => (await storedRecording(page))?.cameraTrack?.slice(-2).map(frame => frame.centerX);
+  await expect.poll(savedCenters).toEqual(expected);
+  await handleDialog(page, () => page.getByRole('button', { name: 'Finish sorting' }).click(), { messageIncludes: 'without moving' });
+  await expect(page.getByRole('button', { name: 'Play recording' })).toBeVisible();
+  expect(await savedCenters()).toEqual(expected);
 });

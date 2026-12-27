@@ -20,7 +20,7 @@ export const eventLabels: Record<RecordingEvent['type'], string> = {
   'preview-close': 'Preview closed',
   'drop-rejected': 'Drop rejected',
   'drop-unchanged': 'Unchanged drop',
-  pause: 'Round paused',
+  pause: 'Sorting paused',
   resume: 'Sorting resumed',
 };
 

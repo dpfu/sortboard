@@ -1,0 +1,74 @@
+.board--live {
+  --toolbar-height: 64px;
+  isolation: isolate;
+}
+.sortBar--study ~ .main .board--live { --toolbar-height: 82px; }
+.sortBar--studyClean ~ .main .board--live { --toolbar-height: 56px; }
+
+.board--live .card:focus-visible, .board--live .stackHalo__handle:focus-visible {
+  scroll-margin: calc(var(--toolbar-height) + 8px) 6px 12px;
+}
+.board--live .boardCanvas--loose .card:focus-visible {
+  scroll-margin-top: calc(var(--toolbar-height) + 64px);
+}
+.board--live .boardCanvas--loose .boardSurface > .boardSurface__titleRow {
+  position: sticky;
+  top: calc(var(--toolbar-height) + 4px);
+  z-index: 2147480000;
+  background: var(--surface);
+  padding: 6px;
+  margin: -6px;
+  border-radius: var(--radius);
+  pointer-events: none;
+}
+.board--live .boardCanvas--loose .boardSurface--workArea .boardSurface__titleRow { background: var(--bg); }
+.board .card[data-marked-for-stack] { box-shadow: 0 0 0 4px var(--accent); }
+.boardStackHint {
+  position: fixed;
+  inset: auto auto 18px 50%;
+  transform: translateX(-50%);
+  z-index: 2147480000;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  color: white;
+  background: var(--accent);
+  pointer-events: none;
+}
+.board .stackHalo:focus-within { z-index: 2147480001 !important; }
+.board .stackHalo__nameInput:focus, .board .stackHalo__handle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.boardReturnTargets {
+  position: sticky;
+  top: calc(var(--toolbar-height) + 6px);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  padding: 10px;
+  border-radius: var(--radius);
+  background: var(--panel-bg);
+  border: 1px solid var(--line-strong);
+  color: var(--accent);
+  font-size: 13px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.cardPreview__fullText, .cardPreview__clipped {
+  position: absolute;
+  right: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--panel-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+.cardPreview__fullText { bottom: 4px; cursor: zoom-in; }
+.cardPreview__clipped { top: 4px; pointer-events: none; }
+.card.isDragging .cardPreview__fullText { visibility: hidden; }
+/* While choosing a stack destination, Tab visits cards directly. */
+.board--live:has([data-marked-for-stack]) .cardPreview > button { visibility: hidden; }

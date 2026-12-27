@@ -59,10 +59,10 @@ describe('App setup card actions', () => {
       expect(board.cards.some((card) => `${card.x},${card.y}` !== beforePos.get(card.id))).toBe(true);
     }, { timeout: 3000 });
 
-    expect(screen.getByRole('button', { name: 'Stack with 2 cards' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Stack with 2 cards, Stack 1' })).toBeTruthy();
     expect(screen.getByLabelText('Name')).toBeTruthy();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Undo\b/ }));
     await waitFor(async () => {
       const restored = await getActiveBoard();
       expect(restored.stacks || []).toHaveLength(0);
@@ -79,10 +79,10 @@ describe('App setup card actions', () => {
     const stackSwitch = screen.getByRole('switch', { name: 'Allow stacks' }) as HTMLInputElement;
 
     expect(stackSwitch.checked).toBe(true);
-    expect(screen.getByText(/Drop cards together to group them/)).toBeTruthy();
+    expect(screen.getByText(/Drop one card on another to group them/)).toBeTruthy();
     await createStackFromFirstTwoCards(container);
     const ids = (await getActiveBoard()).cards.map(c => c.id).sort();
-    expect(screen.getByRole('button', { name: 'Stack with 2 cards' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Stack with 2 cards, Stack 1' })).toBeTruthy();
 
     await userEvent.click(stackSwitch);
 
@@ -102,14 +102,14 @@ describe('App setup card actions', () => {
     await waitFor(() => expect(screen.getByText('2 cards selected.')).toBeTruthy());
     expect(screen.queryByRole('button', { name: 'Create stack' })).toBeNull();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Undo\b/ }));
     await waitFor(async () => {
       const board = await getActiveBoard();
       expect(board.sortConfig.stacksEnabled).toBe(true);
       expect(board.stacks).toHaveLength(1);
     });
     expect(stackSwitch.checked).toBe(true);
-    expect(screen.getByRole('button', { name: 'Stack with 2 cards' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Stack with 2 cards, Stack 1' })).toBeTruthy();
   });
 
   it('enables board zoom from setup and records camera changes separately from card actions', async () => {
@@ -117,7 +117,7 @@ describe('App setup card actions', () => {
     const zoomSwitch = screen.getByRole('switch', { name: 'Allow board zoom' }) as HTMLInputElement;
 
     expect(zoomSwitch.checked).toBe(false);
-    expect(screen.getByText(/Let participants change the board zoom/)).toBeTruthy();
+    expect(screen.getByText(/Participants can zoom in for detail/)).toBeTruthy();
     await userEvent.click(zoomSwitch);
 
     await waitFor(async () => {
@@ -171,7 +171,7 @@ describe('App setup card actions', () => {
     await createStackFromFirstTwoCards(container);
     const positions = async () => (await getActiveBoard()).cards.filter(c => c.stackId).map(c => [c.id, c.x, c.y, c.z]);
     const before = await positions();
-    const badge = screen.getByRole('button', { name: 'Stack with 2 cards' });
+    const badge = screen.getByRole('button', { name: 'Stack with 2 cards, Stack 1' });
     const from = { pointerId: 7, button: 0, clientX: 120, clientY: 120 };
     const to = { ...from, clientX: 220, clientY: 200 };
     const original = badge.parentElement!.style.left;
@@ -186,7 +186,7 @@ describe('App setup card actions', () => {
     fireEvent.pointerMove(badge, to);
     fireEvent.pointerUp(badge, to);
     await waitFor(async () => expect((await positions())[0][1]).toBe(Number(before[0][1]) + 100));
-    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Undo\b/ }));
     await waitFor(async () => expect(await positions()).toEqual(before));
   });
 
@@ -197,7 +197,7 @@ describe('App setup card actions', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Start sorting' }));
     // The badge already exists in Setup while Start sorting awaits the board save.
     await screen.findByTestId('recording-status');
-    const badge = await screen.findByRole('button', { name: 'Stack with 2 cards' });
+    const badge = await screen.findByRole('button', { name: 'Stack with 2 cards, Stack 1' });
 
     fireEvent.pointerDown(badge, { pointerId: 41, button: 0, clientX: 180, clientY: 120 });
     fireEvent.pointerMove(badge, { pointerId: 41, clientX: 260, clientY: 200 });

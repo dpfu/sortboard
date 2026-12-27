@@ -520,7 +520,6 @@ function buildQSortGridScene(
   const laneW = Math.floor((width - QSORT_LANE_GAP * (surface.lanes.length - 1)) / surface.lanes.length);
   const columns = Math.max(1, Math.min(cleanStudy ? cards.length || 1 : Infinity, Math.floor((laneW - 24 + gap) / 92)));
   const cellW = Math.floor((laneW - 24 - gap * (columns - 1)) / columns);
-  const cellH = cleanStudy ? 104 : clamp(Math.round(cellW * 0.9), 68, singleTray ? 80 : 88);
   const presort = workflow.widgets.find((entry): entry is PreSortWidgetData => entry.kind === 'pre-sort');
   // Keep each card's tray place when others are ranked. The pre-sort assignment
   // remains in the recording even after its Q-Sort assignment changes.
@@ -533,6 +532,12 @@ function buildQSortGridScene(
   }).map(card => card.id));
   const rows = Math.max(1, ...lanePools.map(pool => Math.ceil(pool.length / columns)));
   const trayTopInset = cleanStudy && singleTray ? 16 : 40;
+  // Keep the first scoring row in view where possible. Older recordings use their original 104px cells.
+  const layout = viewport.studyTextLayout;
+  const room = viewport.height - top - trayTopInset - 16 - (rows - 1) * gap - 20 -
+    (layout?.promptHeight ?? 72) - (layout?.headerHeight ?? 64) - (singleTray ? 64 : 88) - pad;
+  const cellH = !cleanStudy ? clamp(Math.round(cellW * 0.9), 68, singleTray ? 80 : 88)
+    : layout?.compactTray ? clamp(Math.floor(room / rows), 76, 104) : 104;
   const trayH = trayTopInset + rows * cellH + (rows - 1) * gap + (cleanStudy ? 16 : 12);
   const leftColumnRect = { x: pad, y: top + (mode === 'setup' ? 52 : 0), w: width, h: trayH };
   const lanes = surface.lanes.map((lane, index) => ({

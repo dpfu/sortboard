@@ -50,7 +50,7 @@ test('starts a full-screen recording at its actual viewport and returns to a fit
   await expect(page.getByRole('button', { name: 'Setup', exact: true })).toBeVisible();
   expect(await fullscreenTarget(page)).toBeNull();
   await openReplayView(page);
-  await expect(page.getByText(`Recorded viewport ${viewport.width} × ${viewport.height}`, { exact: false })).toBeVisible();
+  await expect(page.getByText(`Recorded view ${viewport.width} × ${viewport.height}`, { exact: false })).toBeVisible();
   await expect(page.locator('.replayViewportPlane')).toHaveCSS('width', `${viewport.width}px`);
   await expect(page.getByText('1 recorded action', { exact: true })).toBeVisible();
   await expect(page.getByRole('alert').filter({ hasText: 'Replay fitted to the resized window' })).toHaveCount(0);
@@ -108,7 +108,7 @@ for (const type of ['Closed sort', 'Q-Sort']) {
     if (type === 'Q-Sort') {
       await page.getByRole('button', { name: 'Pause', exact: true }).click();
       await page.getByRole('button', { name: 'Workspace', exact: true }).click();
-    } else await handleDialog(page, () => page.getByRole('button', { name: 'Leave sorting', exact: true }).click());
+    } else await handleDialog(page, () => page.getByRole('button', { name: 'Discard this sort', exact: true }).click());
     await openDisplay(page);
     await expect(option(page)).toBeChecked();
     expect(await fullscreenTarget(page)).toBeNull();

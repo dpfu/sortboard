@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createTestProject } from '../testFixtures/project';
+import { studyCopy } from './copy';
 import { testStudy } from '../testFixtures/study';
 import { studyMaterialIssue, studyResultsCsv, normalizeStudy, normalizeStudyRound, prepareStudyRound, studyRecordings, studyScores, studyDistribution } from './model';
 import type { CardData, RecordingSession } from '../types';
@@ -168,5 +169,41 @@ describe('one result per task', () => {
     card.meta.name = first.cardsAtStart[0].meta.name;
     card.id = 'replacement';
     expect(() => studyResultsCsv(testStudy, [first,second])).toThrow(/material/i);
+  });
+});
+
+describe('study review and handover', () => {
+  it('distinguishes legacy CSV columns without renaming unique headers or the stored rounds', () => {
+    const names = ['Choice', ' Choice ', 'Round 1', 'image_id', 'First, second'];
+    const study = normalizeStudy({ ...testStudy, rounds: names.map((title, i) => ({ id: String(i), title, prompt: 'Rank' })) })!;
+    expect(studyResultsCsv(study, [])).toBe('"image_id","image_number","Choice (1)","Choice (2)","Round 1","image_id (4)","First, second"');
+    expect(study.rounds.map(r => r.title)).toEqual(names);
+    const collision = { ...study, rounds: [...study.rounds, {id:'x', title:'Choice (1)', prompt:'Again'}] };
+    expect(studyResultsCsv(collision, [])).toContain('"Choice (1) (1)","Choice (2)"');
+  });
+
+  it('introduces the actual pre-sort groups before the ranking grid and repeats them in later rounds', () => {
+    const study = { ...testStudy, preSort: { labels: ['Keep', 'Discard'] as [string, string] } };
+    for (const taskLanguage of ['de', undefined] as const) {
+      const copy = studyCopy({ ...study, taskLanguage });
+      expect(copy.instructions[0]).toMatch(/Keep.*Discard.*Continue to Q-Sort/);
+      expect(copy.nextRound).toContain(copy.instructions[0]);
+      const direct = studyCopy({ ...testStudy, taskLanguage });
+      expect(direct.instructions.join(' ')).not.toContain('Continue to Q-Sort');
+      expect(direct.nextRound).not.toContain('Continue to Q-Sort');
+    }
+  });
+
+  it('keeps approval opt-in and rejects malformed approval settings', () => {
+    expect(normalizeStudy(testStudy)?.requireReview).toBeUndefined();
+    expect(normalizeStudy({ ...testStudy, requireReview: true })?.requireReview).toBe(true);
+    expect(() => normalizeStudy({ ...testStudy, requireReview: 'false' })).toThrow();
+  });
+
+  it('orders a completed column by its saved slots even if card order disagrees', () => {
+    const rec = ranked('2026-01-01T10:00:00Z', 0);
+    const column = rec.cardsAtStart.slice(4, 8);
+    column.forEach((card, i) => { card.widgetAssignments![rec.activeStageIdAtStart!]!.slotIndex = 3 - i; });
+    expect(studyDistribution(testStudy, rec)[3].cardIds).toEqual(column.reverse().map(card => card.id));
   });
 });

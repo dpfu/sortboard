@@ -257,7 +257,7 @@ test('Space takes priority over card resize edges and stack handles', async ({ p
   await second.focus();
   await page.keyboard.press('Shift+Enter');
   await page.getByRole('button', { name: 'Create stack', exact: true }).click();
-  const handle = page.getByRole('button', { name: 'Stack with 2 cards', exact: true });
+  const handle = page.getByRole('button', { name: 'Stack with 2 cards, Stack 1', exact: true });
   await expect(handle).toBeVisible();
   await page.getByRole('button', { name: 'Start sorting' }).click();
   await expect(page.getByText('Recording · 0 actions', { exact: true })).toBeVisible();

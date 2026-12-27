@@ -25,13 +25,21 @@ All three modes use the same board and card model.
 2. In **Setup**, add cards, choose a sort mode, and configure categories or the distribution. Select a card or area to open its details.
 3. Select **Start sorting**. Recording starts automatically. Double-click an image or video to inspect it. **Instructions** opens the task; **Controls** collects the available gestures.
 4. Select **Finish sorting** when ready. Q-Sort uses **Finish round**; optional Pre-Sort advances with **Continue to Q-Sort**.
-5. Review the result, play the recording, or scrub through the timeline. **Export project** downloads the project and its recordings.
+5. Review the result, play the recording, or scrub through the timeline. **Export project** starts a ZIP download with the project and its recordings. Check that the download finishes before leaving the device.
 
 **Setup** and **Recordings** are available from the project header. **New sorting session** starts from the prepared Setup board. Completed sorts do not overwrite that preparation. The project-name menu contains project switching, creation, import, and export. **Demo projects** is always visible at the top of the left Setup sidebar.
+
+During media import, review any skipped files before continuing. Start and Resume check that images decode and videos can load a first frame. Play through important clips before fieldwork to check the rest of each video. The **Full text** marker identifies a statement that does not fit its card. Double-click or press **Enter** while sorting to read it in full.
+
+New Open cards use free space near the current view. In Setup, select multiple loose cards and choose **Arrange selected loose cards** to spread just those cards. Use **Ctrl/Command + Z** to undo and **Ctrl/Command + Shift + Z** to redo in the current project. A new edit clears redo.
 
 New projects and demos start sorting in full screen by default. Open **Display** in Setup to turn off **Start in full screen** or change card proportions and size. Existing projects retain their saved preference. Full screen can also be toggled while sorting; **Esc** returns to the window. Finishing a sort leaves full screen. If full screen is unavailable, sorting continues in the window.
 
 **Open-sort navigation:** drag empty space to pan, or hold **Space** and drag over cards. Middle-button dragging also pans. In Setup, **Shift + drag** selects several cards; **Enter** selects a focused card. **Center board** restores the view. Panning is always available; zoom is optional. Drop cards onto one another to form a stack and double-click its label to name it. Group names and membership are included in the recording.
+
+During Open sorting, arrow keys move the focused card or its stack. Press **Shift + Enter** on a card, then again on a destination card to group them. **Esc** cancels grouping. **Shift + Arrow** removes a card from its stack.
+
+Use **Pause** to save an Open or Closed sort and **Resume sorting** to continue. The back arrow opens **Discard this sort**. Confirming deletes the unfinished recording. Finishing an unchanged Open sort requires confirmation.
 
 Before starting a Closed sort, SortBoard checks whether all cards can be assigned at once. A category without tag restrictions accepts any card. Otherwise at least one tag must match, ignoring case. If the check fails, review **Tags**, **Allowed tags** and **Max cards**. Arrow keys prefer eligible categories in the chosen direction.
 
@@ -48,7 +56,7 @@ Every Q-Sort uses the same task-based flow, including a single round. In Setup, 
 
 In **Introduction and discussion**, type one question per line. Blank lines are ignored when saving. Clear a question list to omit those prompts.
 
-Odd scales have one middle label. Even scales have two end labels and no neutral position. A new four-position scale starts at −2, −1, +1, +2. You can edit values and labels independently. **Fit to cards** changes capacities while preserving your labels and values. Changing the number of positions creates a new scale.
+Odd scales have one middle label. Even scales have two end labels and no neutral position. A new four-position scale starts at −2, −1, +1, +2. You can edit values and labels independently. **Fit to cards** changes capacities while preserving your labels and values. The editor keeps a separate draft for each scale length until you save or cancel. Only the displayed scale is saved. Use distinct round titles and distinct scale labels. If older titles collide, the CSV adds round numbers to distinguish the columns.
 
 **Edit Q-Sort design** reopens the editor. **Study overview** opens the introduction as facilitator. Importing a prepared study opens it directly. **Start sorting** here keeps facilitator controls available for self-directed exercises.
 
@@ -56,7 +64,7 @@ Odd scales have one middle label. Even scales have two end labels and no neutral
 
 1. Export a backup. Before the first round, select **Hand over to participant**. After a completed study, **New participant** creates a separate project and starts the same handover. Set a return code of at least six characters and keep it with the facilitator. There is no code reset.
 2. Participants can sort, pause, resume and continue with reshuffled cards. Reloading returns to participant mode. Workspace, previous projects, discussion prompts and exports stay hidden.
-3. After a round, enter the code under **Review together** for its result and replay. After the last round, **Choose images** (or **Choose cards**) shows up to four cards beside the distributions. **Back to participant** returns to the exercise.
+3. To hide the next question until the current discussion ends, enable **Require facilitator approval between rounds on a shared device** in the design. After a round, enter the code under **Review together** for its result and replay. After the last round, **Choose images** (or **Choose cards**) shows up to four cards beside the distributions. With approval enabled, choose **Release round** in the review to reveal the next task. Reloading before the participant starts requires a fresh release. Otherwise **Back to participant** returns to the exercise.
 4. Use **End handover** and the code to restore facilitator controls, including **Discussion prompts** and **Export study**.
 
 Handover requires HTTPS or localhost. It limits navigation in this browser. Anyone with access to the browser's underlying storage can still access local data. The code and verifier stay out of project exports.
@@ -79,7 +87,7 @@ The welcome screen links to the library; **Demo projects** reopens it from Setup
 
 ## Local data and exports
 
-Projects, media, and recordings are stored in the browser with IndexedDB. SortBoard does not upload them. Open the workspace in one tab at a time. If you see a notice in a second tab, close the first tab and choose **Try again**.
+Projects, media, and recordings are stored in the browser with IndexedDB. SortBoard does not upload them. A ZIP is a snapshot. Later local edits require another export. The Setup footer shows when the latest download started if it belongs to the current project. This time resets on reload. Open the workspace in one tab at a time. If you see a notice in a second tab, close the first tab and choose **Try again**.
 
 Importing a project creates separate local identifiers and preserves recording times. For older studies with multiple attempts at the same task, the comparison, round replay and CSV use the most recently completed attempt. Earlier recordings remain available in **Recordings**. If the study cards differ across rounds or from the board, inspect the recordings individually. SortBoard blocks the combined result and export in that case.
 

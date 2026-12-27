@@ -14,7 +14,9 @@ export function ProjectMenu({ name, disabled, children, label = 'Project menu' }
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
   }, [open]);
-  return <div className="projectMenu" ref={root}>
+  return <div className="projectMenu" ref={root} onBlur={event => {
+    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }}>
     <button ref={button} className="projectMenu__trigger" type="button" aria-label={label} title={name} aria-expanded={open} aria-controls={panelId} disabled={disabled} onClick={() => setOpen(value => !value)}>
       {label === 'Project menu' ? <Folder /> : <SlidersHorizontal />}<span className="projectMenu__name">{name}</span><ChevronDown className="projectMenu__chevron" />
     </button>

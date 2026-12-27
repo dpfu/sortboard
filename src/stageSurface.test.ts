@@ -347,6 +347,21 @@ describe('stageSurface layout', () => {
     }
   });
 
+  it('fits a scoring row on a small laptop while retaining the original tray for saved rounds', () => {
+    const workflow = createWorkflowForTemplate('qsort', 900, 650, 24);
+    const stage = workflow.stages.find(stage => stage.kind === 'qsort')!;
+    const widget = getQSortWidget(workflow, stage.id)!;
+    widget.lanes = [widget.lanes[0]];
+    const cards = Array.from({length: 24}, (_, index) => makeCard(String(index)));
+    const build = (compactTray?: true) => buildStageSurfaceScene(workflow, stage.id, cards, null, 'sort',
+      {width: 900, height: 650, studyTextLayout: {promptHeight: 72, headerHeight: 64, compactTray}}, null, 4)
+      .surfaces.find(surface => surface.kind === 'qsort-stage')!;
+    const first = build(true).buckets[0].slots[0];
+    expect(first.y + first.h).toBeLessThanOrEqual(650);
+    expect(build().lanes[0].grid?.cellH).toBe(104);
+    expect(build().buckets[0].slots[0].y).toBeGreaterThan(first.y);
+  });
+
   it('builds top trays and capacity-shaped columns with top-aligned slots', () => {
     const workflow = createWorkflowForTemplate('qsort', 1200, 800, 15);
     const qsortStageId = workflow.stages.find((stage) => stage.kind === 'qsort')!.id;

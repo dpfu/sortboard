@@ -66,7 +66,7 @@ test('records Open-sort zoom as camera data and preserves the replay viewport af
   await expect(page.getByRole('button', { name: 'Follow recording' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Free view' })).toBeVisible();
   await expect(
-    page.getByText(`Recorded viewport ${recordedViewport.width} × ${recordedViewport.height}`, { exact: false })
+    page.getByText(`Recorded view ${recordedViewport.width} × ${recordedViewport.height}`, { exact: false })
   ).toBeVisible();
   await expect.poll(async () => (await latestRecording(page)).actions).toBe(1);
   await expect.poll(async () => (await latestRecording(page)).cameraFrames).toBeGreaterThan(2);

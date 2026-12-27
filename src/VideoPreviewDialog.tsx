@@ -14,6 +14,7 @@ export function VideoPreviewDialog({ card, onClose, showMetadata = true }: Video
   const closeButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const onCloseRef = React.useRef(onClose);
   const titleId = React.useId();
+  const [unavailable, setUnavailable] = React.useState<string>();
   onCloseRef.current = onClose;
 
   React.useEffect(() => {
@@ -50,7 +51,7 @@ export function VideoPreviewDialog({ card, onClose, showMetadata = true }: Video
     };
   }, []);
 
-  const kindLabel = card.kind === 'text' ? 'Text card' : card.kind === 'image' ? 'Image' : 'Local video';
+  const kindLabel = card.kind === 'text' ? 'Text card' : card.kind === 'image' ? 'Image' : 'Video';
   const isImage = card.kind === 'image';
 
   const durationLabel = formatDurationLabel(card.meta.durationSec);
@@ -74,20 +75,31 @@ export function VideoPreviewDialog({ card, onClose, showMetadata = true }: Video
             <div className="videoDialog__title" id={titleId}>{card.meta.name || kindLabel}</div>
             <div className="videoDialog__sub">
               <span className="pill pill--muted">{kindLabel}</span>
-              {durationLabel ? <span className="pill pill--muted">{durationLabel}</span> : null}
-              {aspectLabel ? <span className="pill pill--muted">{aspectLabel}</span> : null}
+              {durationLabel ? <span className="pill pill--muted"><span className="srOnly">Duration </span>{durationLabel}</span> : null}
+              {aspectLabel ? <span className="pill pill--muted"><span className="srOnly">Aspect ratio </span>{aspectLabel}</span> : null}
             </div>
           </div>
-          <button ref={closeButtonRef} className="btn btn--ghost btn--icon" type="button" aria-label="Close" title="Close" onClick={onClose}>
+          <button ref={closeButtonRef} className="btn btn--ghost btn--icon" type="button" aria-label="Close" title="Close preview" onClick={onClose}>
             <X />
           </button>
         </div>
 
         <div className="videoDialog__body">
-          {card.kind === 'text' ? <div className="videoDialog__text">{card.meta.frontText || card.meta.name}</div> : isImage && card.src ? <img className="imageDialog__image" src={card.src} alt={card.meta.name || 'Image preview'} /> : card.src ? (
+          {card.kind === 'text' ? (
+            <div className="videoDialog__text" role="region" aria-label="Full text" tabIndex={0}>{card.meta.frontText || card.meta.name}</div>
+          ) : !card.src || unavailable === card.src ? (
+            <div className="videoDialog__empty" role="alert">
+              {isImage ? 'This image could not be displayed.' : 'This video could not be played.'}
+              {showMetadata ? ' Check the original file before sorting.' : ' Close the preview and try again.'}
+            </div>
+          ) : isImage ? (
+            <img className="imageDialog__image" src={card.src} alt={card.meta.name || 'Image preview'} onError={() => setUnavailable(card.src)} />
+          ) : (
             <video
               className="videoDialog__player"
               data-testid="video-preview-player"
+              aria-labelledby={titleId}
+              onError={() => setUnavailable(card.src)}
               src={card.src}
               poster={card.posterSrc}
               controls
@@ -95,8 +107,6 @@ export function VideoPreviewDialog({ card, onClose, showMetadata = true }: Video
               autoPlay
               preload="metadata"
             />
-          ) : (
-            <div className="videoDialog__empty">This media file is unavailable.</div>
           )}
         </div>
 

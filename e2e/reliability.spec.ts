@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import JSZip from 'jszip';
 import fs from 'node:fs/promises';
 import { buildReplayIndex, poseAt } from '../src/replayIndex';
-import { cardPoint, cards, expectCardNear, openFreshApp, storedRecording } from './helpers/app';
+import { handleDialog, cardPoint, cards, expectCardNear, openFreshApp, storedRecording } from './helpers/app';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 
@@ -137,7 +137,7 @@ test('preview events survive export and import without counting as card moves', 
   await expect(page.getByRole('dialog')).toBeVisible();
   await button(page, 'Close').click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await button(page, 'Finish sorting').click();
+  await handleDialog(page, () => button(page, 'Finish sorting').click(), { messageIncludes: 'without moving' });
   await expect(page.getByText('Result', { exact: true })).toBeVisible();
   const rec = await readRecording(page);
   expect(rec.segments).toHaveLength(0);

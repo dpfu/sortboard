@@ -402,14 +402,14 @@ test('handles leave-sort confirmation and replay session controls', async ({ pag
   await openFreshApp(page);
 
   await page.getByRole('button', { name: 'Start sorting' }).click();
-  await handleDialog(page, () => page.getByRole('button', { name: 'Leave sorting' }).click(), {
+  await handleDialog(page, () => page.getByRole('button', { name: 'Discard this sort' }).click(), {
     accept: false,
-    messageIncludes: 'This unfinished session will not be available for replay.',
+    messageIncludes: 'You will lose your progress and cannot replay it.',
   });
   await expect(page.getByRole('button', { name: 'Finish sorting' })).toBeVisible();
-  await handleDialog(page, () => page.getByRole('button', { name: 'Leave sorting' }).click(), {
+  await handleDialog(page, () => page.getByRole('button', { name: 'Discard this sort' }).click(), {
     accept: true,
-    messageIncludes: 'This unfinished session will not be available for replay.',
+    messageIncludes: 'You will lose your progress and cannot replay it.',
   });
   await waitForAppReady(page);
 
@@ -418,7 +418,7 @@ test('handles leave-sort confirmation and replay session controls', async ({ pag
   await waitForAppReady(page);
 
   await page.getByRole('button', { name: 'Start sorting' }).click();
-  await page.getByRole('button', { name: 'Finish sorting' }).click();
+  await handleDialog(page, () => page.getByRole('button', { name: 'Finish sorting' }).click(), { messageIncludes: 'without moving' });
   await expect(page.getByRole('button', { name: 'New sorting session' })).toBeVisible();
   await expect(page.getByTestId('replay-sessions').getByRole('button')).toHaveCount(3);
 

@@ -243,8 +243,8 @@ test('@smoke includes the latest card edit in the recording at sort start', asyn
   await expect.poll(async () => (await storedRecording(page))?.cardsAtStart
     .find(card => 'card-' + card.id === cardTestId)?.meta.name).toBe('Saved before sort start');
   await expect(page.getByRole('button', { name: 'Finish sorting' })).toBeVisible();
-  await handleDialog(page, () => page.getByRole('button', { name: 'Leave sorting' }).click(), {
-    messageIncludes: 'This unfinished session will not be available for replay.',
+  await handleDialog(page, () => page.getByRole('button', { name: 'Discard this sort' }).click(), {
+    messageIncludes: 'You will lose your progress and cannot replay it.',
   });
   await waitForAppReady(page);
   await page.reload();
@@ -386,11 +386,11 @@ test('@smoke moves all 24 cards through Q-Sort pre-sort and reaches the outer bu
   await expect(page.locator('[data-testid^="qsort-lane-"]').nth(laneWithCards).locator('.boardSurface__count')).toHaveText(
     String(laneCounts[laneWithCards] - 1)
   );
-  await expect(page.getByTestId('recording-status')).toHaveAttribute('title', 'Recording · 26 actions');
+  await expect(page.getByTestId('recording-status')).toHaveAttribute('title', 'Recording board activity / 26 actions');
 
   const returnTray = page.locator('[data-testid^="qsort-lane-"]').nth(laneWithCards);
   await dragVisibleCardToTarget(page, exposedCard, returnTray);
   await expect(outerBucket.locator('.widgetBucket__meta')).toHaveText(`0 / ${outerCapacity}`);
   await expect(returnTray.locator('.boardSurface__count')).toHaveText(String(laneCounts[laneWithCards]));
-  await expect(page.getByTestId('recording-status')).toHaveAttribute('title', 'Recording · 27 actions');
+  await expect(page.getByTestId('recording-status')).toHaveAttribute('title', 'Recording board activity / 27 actions');
 });

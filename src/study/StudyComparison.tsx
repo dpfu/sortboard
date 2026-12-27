@@ -35,6 +35,8 @@ export function StudyComparison({ study, recordings, cards, busy, onReplay, onPr
   const dialogTitle = React.useId();
   const imageOnly = cards.every(card => card.kind === 'image');
   const noun = imageOnly ? 'image' : 'card';
+  const german = study.taskLanguage === 'de';
+  const limit = Math.min(selectionLimit, cards.length);
   const active = cardsById.get(selection.activeId);
   const position = (round: number, id: string) => distributions[round]?.find(column => column.cardIds.includes(id));
   const placements = (id: string) => distributions.map((_, round) => {
@@ -97,7 +99,9 @@ export function StudyComparison({ study, recordings, cards, busy, onReplay, onPr
         })}
       </div>
     </div>
-    <div className="studyCompare__selectionHeading"><span>{selection.cardIds.length} {selection.cardIds.length === 1 ? noun : `${noun}s`} to discuss</span>
+    <div className="studyCompare__selectionHeading"><span>{german
+      ? 'Wähle eine Karte aus, um ihre Position in jeder Runde zu sehen.'
+      : 'Select a card to see its position in each round.'}</span>
       <button ref={chooseButton} type="button" className="btn btn--ghost btn--tiny" onClick={() => { setDraft(selection.cardIds); setChoosing(true); }}><Images aria-hidden="true" />Choose {noun}s</button>
     </div>
     <div className="studyCompare__picks" role="group" aria-label="Discussion cards">
@@ -120,7 +124,10 @@ export function StudyComparison({ study, recordings, cards, busy, onReplay, onPr
           </button>;
         })}
       </div>
-      <footer><span role="status">{draft.length} / {Math.min(selectionLimit, cards.length)} selected</span><button type="button" className="btn" disabled={!draft.length} onClick={() => {
+      <footer><span role="status">{draft.length} / {limit} {german ? 'ausgewählt' : 'selected'}
+        {!draft.length && (german ? ' Wähle mindestens eine Karte aus.' : ' Select at least one card.')}
+        {draft.length === limit && cards.length > limit && (german ? ' Hebe eine Auswahl auf, um eine andere Karte zu wählen.' : ' Deselect one to choose another.')}
+      </span><button type="button" className="btn" disabled={!draft.length} onClick={() => {
         saveSelection({ cardIds: draft, activeId: draft.includes(active.id) ? active.id : draft[0] }); closeChooser();
       }}>Done</button></footer>
     </dialog> : null}

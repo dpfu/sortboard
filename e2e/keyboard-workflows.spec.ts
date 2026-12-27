@@ -4,6 +4,7 @@ import {
   configureQSort,
   createTextCardProject,
   expectCardNear,
+  openDisplay,
   openFreshApp,
   pointDistance,
   seekReplayToEnd,
@@ -74,16 +75,22 @@ test.describe('keyboard card workflows', () => {
 
     await page.getByRole('button', { name: 'Start sorting', exact: true }).click();
     const start = await settledCardPoint(firstCard);
+    const untouched = await settledCardPoint(secondCard);
     await firstCard.focus();
     await page.keyboard.press('ArrowRight');
     await expect(page.getByText('Recording · 1 action', { exact: true })).toBeVisible();
     const final = await settledCardPoint(firstCard);
-    expect(pointDistance(start, final)).toBeGreaterThan(20);
+    expect(final.x - start.x).toBeCloseTo(32, 0);
+    expect(final.y).toBeCloseTo(start.y, 0);
+    await expectCardNear(secondCard, untouched, 1);
+    await expect(page.locator('.stackHalo')).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Finish sorting', exact: true }).click();
-    await expect(page.getByText('1 recorded action', { exact: true })).toBeVisible();
+    await expect(page.getByText(/^1 recorded action(?:$| )/)).toBeVisible();
     await seekReplayToEnd(page);
     await expectCardNear(firstCard, final);
+    await expectCardNear(secondCard, untouched, 1);
+    await expect(page.locator('.stackHalo')).toHaveCount(0);
   });
 
   test('completes and replays a small Closed sort using only card arrow moves', async ({ page }) => {
@@ -248,7 +255,7 @@ test('keyboard placement skips incompatible categories and announces rejected mo
   await page.keyboard.press('ArrowLeft');
   await expect(page.locator('[data-testid^="surface-work-area-"] .boardSurface__count')).toHaveText('1');
   page.once('dialog', dialog => dialog.accept());
-  await click('Leave sorting');
+  await click('Discard this sort');
   await expect(page.getByRole('button', { name: 'Start sorting' })).toBeVisible();
   await categories.first().click();
   await tags.fill('');
@@ -263,4 +270,88 @@ test('keyboard placement skips incompatible categories and announces rejected mo
   await expect(page.locator('.boardCanvas > [role="status"]')).toContainText('cannot move to Category 2');
   await expect(page.getByTestId('recording-status')).toContainText('1 action');
   await expect(categories.locator('.boardSurface__count')).toHaveText(['1', '0']);
+});
+
+test('Open groups only on request, restores the named handle and detaches one card', async ({ page }) => {
+  const [a, b] = await createTextCardProject(page, 2);
+  const first = page.getByTestId(a), second = page.getByTestId(b);
+  // Firefox and WebKit can reserve Escape for exiting native fullscreen.
+  await openDisplay(page);
+  await page.getByRole('switch', { name: 'Start in full screen', exact: true }).uncheck();
+  await page.getByRole('button', { name: 'Start sorting' }).click();
+  await expect(page.getByTestId('recording-status')).toBeVisible();
+  const destination = await settledCardPoint(second);
+  const origin = await settledCardPoint(first);
+  // Move close enough to trigger the pointer grouping threshold.
+  for (let step = 0; step < Math.round((destination.x - origin.x) / 32); step++) await first.press('ArrowRight');
+  for (let step = 0; step < Math.round((destination.y - origin.y) / 32); step++) await first.press('ArrowDown');
+  expect(pointDistance(await settledCardPoint(first), destination)).toBeLessThan(24);
+  await expect(page.locator('.stackHalo')).toHaveCount(0);
+  await expectCardNear(second, destination, 1);
+  await first.press('Shift+Enter');
+  await first.press('Escape');
+  await expect(page.locator('.boardStackHint')).toHaveCount(0);
+  await first.press('Shift+Enter');
+  const forward = await first.evaluate(element => element.nextElementSibling?.classList.contains('card'));
+  await page.keyboard.press(forward ? 'Tab' : 'Shift+Tab');
+  await expect(second).toBeFocused();
+  await page.keyboard.press('Shift+Enter');
+  const handle = page.locator('.stackHalo__handle');
+  await expect(handle).toHaveAccessibleName('Stack with 2 cards, Stack 1');
+  await handle.press('F2');
+  const input = page.getByRole('textbox', { name: 'Stack name' });
+  await expect(input).toBeFocused();
+  await expect(input).toBeInViewport({ ratio: 1 });
+  expect((await input.boundingBox())!.y).toBeGreaterThanOrEqual((await page.locator('.sortBar').boundingBox())!.height);
+  await input.fill('Keep together');
+  await input.press('Enter');
+  await expect(handle).toBeFocused();
+  await expect(handle).toHaveAccessibleName('Stack with 2 cards, Keep together');
+  await handle.press('Enter');
+  await input.fill('Discard edits');
+  await input.press('Escape');
+  await expect(handle).toBeFocused();
+  await expect(handle).toHaveAccessibleName('Stack with 2 cards, Keep together');
+  const before = await settledCardPoint(second);
+  await first.press('ArrowDown');
+  await expectCardNear(second, { x: before.x, y: before.y + 32 });
+  await expect(handle).toHaveCount(1);
+  await first.press('Shift+ArrowRight');
+  await expect(handle).toHaveCount(0);
+  await expectCardNear(second, { x: before.x, y: before.y + 32 });
+});
+
+test('text cards expose their visible statement, full preview and spoken move', async ({ page }) => {
+  const [id] = await createTextCardProject(page, 1);
+  const card = page.getByTestId(id);
+  const statement = 'I understand every word of this full statement. '.repeat(7).trim();
+  await card.press('Enter');
+  await page.getByLabel('Text on card', { exact: true }).fill(statement);
+  await expect(card).toHaveAccessibleName('Card: ' + statement);
+  await page.getByRole('button', { name: 'Start sorting' }).click();
+  await expect(page.getByTestId('recording-status')).toBeVisible();
+  await expect(card.getByRole('button', { name: 'Full text of Card 1' })).toHaveText('Full text');
+  for (const preview of [() => card.press('Enter'), () => card.dblclick()]) {
+    await preview();
+    const dialog = page.getByTestId('text-preview-dialog');
+    await expect(dialog.locator('.videoDialog__text')).toHaveText(statement);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(card).toBeFocused();
+  }
+  await card.press('ArrowDown');
+  await expect(page.locator('.boardCanvas > [role="status"]')).toContainText(statement);
+});
+
+test('exiting fullscreen cancels a pending stack without moving a card', async ({ page, browserName }) => {
+  const [a] = await createTextCardProject(page, 2);
+  await page.getByRole('button', { name: 'Start sorting' }).click();
+  await expect(page.getByRole('button', { name: 'Exit full screen' })).toBeVisible();
+  await page.getByTestId(a).press('Shift+Enter');
+  await expect(page.locator('.boardStackHint')).toBeVisible();
+  if (browserName === 'chromium') await page.evaluate(() => document.exitFullscreen());
+  else await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Full screen', exact: true })).toBeVisible();
+  await expect(page.locator('.boardStackHint')).toHaveCount(0);
+  await expect(page.locator('[data-marked-for-stack]')).toHaveCount(0);
+  await expect(page.getByTestId('recording-status')).toContainText('0 actions');
 });

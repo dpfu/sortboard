@@ -1,11 +1,13 @@
 import { buildReplayIndex, replayCardsAt } from '../replayIndex';
 import { createQSortWorkflow, WIDGET_ZONE_CONTENT } from '../workflow';
+import { getQSortBucketCardSlots } from '../widgetSort';
 import { sessionKey } from '../types';
 import type { CardData, RecordingSession } from '../types';
 
 export interface StudyDefinition {
   version: 1;
   taskLanguage?: 'de';
+  requireReview?: boolean;
   id: string;
   title: string;
   introduction: string;
@@ -29,10 +31,13 @@ export interface StudyRoundRecording {
   design?: StudyDefinition;
 }
 
+export class StudyDataError extends Error {}
+
 export function normalizeStudy(value: unknown): StudyDefinition | undefined {
   if (value == null) return undefined;
   const v = value as StudyDefinition;
   if (v.version !== 1 || (v.taskLanguage !== undefined && v.taskLanguage !== 'de') ||
+      (v.requireReview !== undefined && typeof v.requireReview !== 'boolean') ||
       typeof v.id !== 'string' || !v.id.trim() || typeof v.title !== 'string' || !v.title.trim() ||
       typeof v.introduction !== 'string' ||
       typeof v.reference !== 'string' || typeof v.credits !== 'string' ||
@@ -46,10 +51,11 @@ export function normalizeStudy(value: unknown): StudyDefinition | undefined {
       (v.anchors !== undefined && ['disagree', 'undecided', 'agree'].some(k => typeof v.anchors?.[k as keyof NonNullable<StudyDefinition['anchors']>] !== 'string')) ||
       (v.preSort !== undefined && (!Array.isArray(v.preSort.labels) || v.preSort.labels.length !== 2 || v.preSort.labels.some(s => typeof s !== 'string' || !s.trim()))) ||
       [v.discussionQuestions, v.comparisonQuestions].some(q => q !== undefined && (!Array.isArray(q) || q.some(s => typeof s !== 'string')))) {
-    throw new Error('Invalid guided study configuration.');
+    throw new StudyDataError('Invalid study design. Check the tasks, scale and group labels in the original project.');
   }
   return { version: 1, ...(v.taskLanguage ? { taskLanguage: v.taskLanguage } : {}), id: v.id, title: v.title, introduction: v.introduction, reference: v.reference,
     credits: v.credits, scale: v.scale.map(s => ({ value: s.value, label: s.label, capacity: s.capacity })),
+    ...(v.requireReview ? { requireReview: true } : {}),
     ...(v.anchors ? { anchors: { ...v.anchors } } : {}),
     ...(v.preSort ? { preSort: { labels: [...v.preSort.labels] as [string, string] } } : {}),
     ...(v.discussionQuestions ? { discussionQuestions: [...v.discussionQuestions] } : {}),
@@ -63,7 +69,7 @@ export function normalizeStudyRound(value: unknown): StudyRoundRecording | undef
   if (!v.id || !v.title || !v.prompt || [v.id, v.title, v.prompt].some(x => typeof x !== 'string') ||
       (v.completedAt !== undefined && (typeof v.completedAt !== 'string' || !Number.isFinite(Date.parse(v.completedAt)))) ||
       (v.reflection !== undefined && typeof v.reflection !== 'string') ||
-      (v.comparisonNotes !== undefined && typeof v.comparisonNotes !== 'string')) throw new Error('Invalid study round.');
+      (v.comparisonNotes !== undefined && typeof v.comparisonNotes !== 'string')) throw new StudyDataError('Invalid study round.');
   return { id: v.id, title: v.title, prompt: v.prompt, completedAt: v.completedAt, reflection: v.reflection, comparisonNotes: v.comparisonNotes,
     ...(v.design ? { design: normalizeStudy(v.design) } : {}) };
 }
@@ -103,7 +109,7 @@ export function sameStudyMaterial(a: CardData[], b: CardData[]) {
 
 export function studyMaterialIssue(cards: CardData[], rounds: Array<RecordingSession | undefined>, study?: StudyDefinition) {
   if (rounds.some(r => r && !sameStudyMaterial(cards, r.cardsAtStart))) {
-    return 'Study material differs between recordings or from the board. Review individual recordings in Workspace. Combined results are unavailable.';
+    return 'The study material differs across rounds or from the current board. SortBoard cannot combine these results. Open Recordings in the workspace to review each round.';
   }
   if (study) {
     for (const round of rounds) {
@@ -118,7 +124,7 @@ export function studyMaterialIssue(cards: CardData[], rounds: Array<RecordingSes
 export function prepareStudyRound(study: StudyDefinition, cards: CardData[], width: number, height: number,
   random: () => number = Math.random) {
   if (study.scale.reduce((sum, s) => sum + s.capacity, 0) !== cards.length) {
-    throw new Error('The study must have exactly one place for every card.');
+    throw new StudyDataError('The scale needs exactly one place per card. Open the Q-Sort design and adjust Places.');
   }
   const original = cards.map(c => c.id).join(',');
   const shuffled = [...cards];
@@ -152,29 +158,45 @@ export function studyDistribution(study: StudyDefinition, recording: RecordingSe
   const index = buildReplayIndex(recording);
   const final = replayCardsAt(recording, index, Math.max(1, index.durationMs + 1));
   const widget = recording.workflowAtStart.widgets.find(w => w.kind === 'qsort');
-  return scale.map((position, i) => ({ ...position, cardIds: widget?.kind === 'qsort' ? final
-    .filter(card => {
-      const assignment = card.widgetAssignments?.[widget.stageId];
-      return assignment?.widgetId === widget.id && assignment.zoneId === widget.buckets[i]?.id;
-    })
-    .sort((a, b) => (a.widgetAssignments?.[widget.stageId]?.order ?? 0) - (b.widgetAssignments?.[widget.stageId]?.order ?? 0))
-    .map(card => card.id) : [] }));
+  return scale.map((position, i) => {
+    const bucket = widget?.buckets[i];
+    if (!widget || !bucket) return { ...position, cardIds: [] };
+    // Retain overflow cards so placement validation can flag a damaged recording.
+    const slots = getQSortBucketCardSlots(final, widget.stageId, widget.id, bucket.id, Math.max(bucket.capacity, final.length));
+    return { ...position, cardIds: [...slots].sort((a, b) => a[1] - b[1]).map(([id]) => id) };
+  });
 }
 
 function placementIssue(columns: ReturnType<typeof studyDistribution>, cards: CardData[]) {
   const assigned = new Set(columns.flatMap(column => column.cardIds));
   if (cards.some(card => !assigned.has(card.id))) {
-    return 'A completed round is missing placements. Review its recording before exporting results.';
+    return 'A completed round has missing placements. Check the round in Recordings before exporting.';
   }
   return columns.some(column => column.capacity !== column.cardIds.length)
-    ? 'A completed round violates its recorded column capacities. Review the individual recording in Workspace.' : '';
+    ? 'The card counts in a completed round do not match its saved column capacities. Check the round in Recordings.' : '';
 }
 
 export function studyScores(study: StudyDefinition, recording: RecordingSession): Map<string, number> {
   const columns = studyDistribution(study, recording);
   const issue = recording.studyRound?.completedAt && placementIssue(columns, recording.cardsAtStart);
-  if (issue) throw new Error(issue);
+  if (issue) throw new StudyDataError(issue);
   return new Map(columns.flatMap(position => position.cardIds.map(id => [id, position.value] as const)));
+}
+
+// Older projects can contain duplicate titles or titles matching a metadata column.
+function resultHeaders(study: StudyDefinition) {
+  const metadata = ['image_id', 'image_number'];
+  const titles = study.rounds.map(round => round.title.trim());
+  const reserved = new Set([...metadata, ...titles]);
+  const columns = study.rounds.map((round, index) => {
+    const name = titles[index];
+    if (!metadata.includes(name) && titles.indexOf(name) === titles.lastIndexOf(name)) return round.title;
+    let header = name;
+    do { header += ' (' + (index + 1) + ')'; } while (reserved.has(header));
+    reserved.add(header);
+    return header;
+  });
+  return [...metadata, ...columns];
 }
 
 export function studyResultsCsv(study: StudyDefinition, recordings: RecordingSession[]) {
@@ -182,10 +204,10 @@ export function studyResultsCsv(study: StudyDefinition, recordings: RecordingSes
   const completed = selected.map(r => r?.studyRound?.completedAt ? r : undefined);
   const cards = completed.find(Boolean)?.cardsAtStart || [];
   const issue = studyMaterialIssue(cards, completed);
-  if (issue) throw new Error(issue);
+  if (issue) throw new StudyDataError(issue);
   const scores = completed.map(r => r ? studyScores(study, r) : new Map<string, number>());
   const quote = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  return [['image_id', 'image_number', ...study.rounds.map(r => r.title)],
+  return [resultHeaders(study),
     ...[...cards].sort((a, b) => a.meta.name.localeCompare(b.meta.name)).map(c =>
       [c.id, c.meta.name, ...scores.map(s => s.get(c.id) ?? '')])].map(row => row.map(quote).join(',')).join('\r\n');
 }

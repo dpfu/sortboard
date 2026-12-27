@@ -2,56 +2,83 @@ import type { StudyDefinition } from './model';
 
 const english = {
   scale: { disagree: 'Disagree', undecided: 'Undecided', agree: 'Agree' },
-  introduction: 'A guided sorting exercise',
-  reflection: 'A moment to reflect', comparison: 'Compare your two perspectives',
-  saved: 'is saved.', result: 'your result', discuss: 'Talk through your choices',
+  introduction: 'Sorting exercise',
+  reflection: 'Review this round', comparison: 'Compare both rounds',
+  saved: 'Round saved in this browser.', discuss: 'Discussion questions',
   roundQuestions: ['Why these images at the two extremes?', 'Which placement was hardest to decide? What was your reason?'],
-  local: 'SortBoard records card movements, attempted drops, preview openings and closings, and changes of view. There is no audio or screen recording. Results stay in this browser until exported.',
-  nextRound: 'The same images will be mixed again on an empty grid. Sort them according to this new statement.',
+  local: 'During each round, SortBoard saves your card movements, attempted drops, preview activity and changes of view in this browser. It records no audio or screen video. It does not send results automatically.',
+  nextRound: 'The cards will be shuffled. Use the new task for this round.',
+  handBack: 'Hand the device back to the facilitator for review.',
+  continue: 'Continue when you are ready. To review this round first, ask the facilitator to select “Review together”.',
+  released: 'The facilitator has released the next round. Start when you are ready.',
+  releaseHint: 'Release the next task to show it on this device. The participant starts the round. Reloading before the start requires approval again.',
+  shared: 'Sharing this device? Select “Hand over to participant” before starting. “Start sorting” keeps facilitator controls available.',
+  paused: 'Round paused',
+  resume: 'Your progress is saved in this browser.',
   compareQuestions: ['Which cards changed position most, and why?', 'How did the different tasks affect your choices?'],
-  exportTitle: 'Save your work',
-  exported: 'The download has started. Check that the ZIP is in Downloads and keep a copy before leaving this computer. You can then finish the exercise.',
-  newParticipant: 'For the next participant: this creates a fresh project and preserves these results.',
-  about: 'About this exercise and image credits',
-  replayHint: 'Play recording starts playback. Pause or drag the timeline to revisit a decision; ask about the reasons. Back to study returns to your discussion.',
+  exportTitle: 'Download results',
+  exported: 'Download started. Check that the ZIP file finished saving before leaving this device.',
+  newParticipant: '“New participant” creates a separate project after you set a return code. This project and its results stay in this browser.',
+  about: 'Study information and credits',
+  replayHint: '“Play recording” replays the round. Use “Pause” or the timeline to inspect a step. “Back to study” returns to the results.',
 };
 
 const german: typeof english = {
   scale: { disagree: 'Stimme nicht zu', undecided: 'Unentschieden', agree: 'Stimme zu' },
-  introduction: 'Eine angeleitete Sortierübung',
-  reflection: 'Kurz besprechen', comparison: 'Zwei Perspektiven vergleichen',
-  saved: 'ist gespeichert.', result: 'deine Sortierung', discuss: 'Eure Entscheidungen besprechen',
+  introduction: 'Sortierübung',
+  reflection: 'Runde besprechen', comparison: 'Beide Runden vergleichen',
+  saved: 'Runde in diesem Browser gespeichert.', discuss: 'Fragen zur Besprechung',
   roundQuestions: ['Warum liegen diese Bilder an den beiden Extremen?', 'Welche Platzierung war besonders schwierig? Was war deine Überlegung dabei?'],
-  local: 'SortBoard erfasst Kartenbewegungen, Ablageversuche, das Öffnen und Schließen der Vorschau und Änderungen des Bildausschnitts. Ton und Bildschirm werden nicht aufgenommen. Die Ergebnisse bleiben bis zum Export in diesem Browser.',
-  nextRound: 'Dieselben Bilder werden auf einem leeren Raster neu gemischt. Sortiere sie jetzt nach der neuen Aussage.',
+  local: 'SortBoard speichert in diesem Browser deine Kartenbewegungen, Ablageversuche, das Öffnen und Schließen der Vorschau sowie Änderungen der Ansicht. SortBoard nimmt weder Ton noch Bildschirm auf. Es versendet keine Ergebnisse automatisch.',
+  nextRound: 'Die Karten werden neu gemischt. Sortiere sie nach der neuen Aufgabe.',
+  handBack: 'Bitte gib das Gerät zur Besprechung an die Studienleitung zurück.',
+  continue: 'Du kannst direkt weitermachen. Wenn du die Runde zuerst besprechen möchtest, bitte die Studienleitung, „Review together“ zu wählen.',
+  released: 'Die Studienleitung hat die nächste Runde freigegeben. Du kannst beginnen, sobald du bereit bist.',
+  releaseHint: 'Die Freigabe zeigt die nächste Aufgabe auf diesem Gerät. Die teilnehmende Person startet die Runde selbst. Wenn die Seite vorher neu geladen wird, ist eine erneute Freigabe nötig.',
+  shared: 'Gibst du dieses Gerät weiter? Wähle vorher „Hand over to participant“. „Start sorting“ lässt die Funktionen der Studienleitung zugänglich.',
+  paused: 'Runde unterbrochen',
+  resume: 'Dein Fortschritt ist in diesem Browser gespeichert.',
   compareQuestions: ['Welche Karten haben ihre Position besonders stark verändert? Warum?', 'Wie haben die unterschiedlichen Aufgaben eure Entscheidungen beeinflusst?'],
-  exportTitle: 'Ergebnisse sichern',
-  exported: 'Der Download wurde gestartet. Prüft, ob die ZIP-Datei im Downloadordner liegt, und sichert eine Kopie, bevor ihr den Rechner verlasst. Danach ist die Übung abgeschlossen.',
-  newParticipant: 'Für die nächste Person: Ein neues Projekt wird angelegt; diese Ergebnisse bleiben erhalten.',
-  about: 'Über die Übung und die Bildnachweise',
-  replayHint: 'Play recording startet die Wiedergabe. Mit Pause oder dem Zeitregler könnt ihr eine Entscheidung erneut anschauen und nach den Gründen fragen. Back to study führt zur Besprechung zurück.',
+  exportTitle: 'Ergebnisse herunterladen',
+  exported: 'Download gestartet. Prüfe, ob die ZIP-Datei vollständig gespeichert wurde.',
+  newParticipant: 'Mit „New participant“ legst du nach Eingabe eines Codes ein separates Projekt für die nächste Person an. Die bisherigen Ergebnisse bleiben im aktuellen Projekt.',
+  about: 'Informationen und Quellen zur Studie',
+  replayHint: '„Play recording“ spielt die Runde ab. Mit „Pause“ oder der Zeitleiste kannst du einzelne Schritte ansehen. „Back to study“ führt zurück zu den Ergebnissen.',
 };
 
 export function studyCopy(study: Pick<StudyDefinition, 'taskLanguage'> & Partial<StudyDefinition>) {
   const de = study.taskLanguage === 'de';
   const base = de ? german : english;
   const multiple = (study.rounds?.length || 1) > 1;
+  const groups = study.preSort?.labels;
+  const preSort = groups && (de
+    ? `Ordne zuerst jede Karte einer der beiden Gruppen „${groups[0]}“ oder „${groups[1]}“ zu. Sobald alle Karten zugeordnet sind, wähle Continue to Q-Sort.`
+    : `First sort every card into either “${groups[0]}” or “${groups[1]}”. Once all cards are grouped, select Continue to Q-Sort.`);
+  const steps = [
+    ...(groups ? [de ? 'Karten vorsortieren' : 'Pre-sort the cards'] : []),
+    de ? 'Karten auf der Skala einordnen' : 'Rank the cards on the scale',
+    de ? 'Runde abschließen' : 'Finish the round',
+    ...(multiple ? [de ? 'Nächste Aufgabe bearbeiten' : 'Start the next task'] : []),
+  ];
   return { ...base,
     scale: study.anchors || base.scale,
-    completed: de ? 'Sortierung gespeichert' : 'Sorting saved',
+    completed: de ? 'Runde gespeichert' : 'Round saved',
     comparison: study.rounds?.length === 2 ? base.comparison : multiple ? (de ? 'Sortierungen vergleichen' : 'Compare your sorts') : (de ? 'Deine Sortierung' : 'Review your sort'),
-    steps: de ? ['1 · Karten sortieren', '2 · Entscheidungen besprechen', ...(multiple ? ['3 · Weitere Perspektive ausprobieren'] : [])]
-      : ['1 · Sort the cards', '2 · Discuss your choices', ...(multiple ? ['3 · Try another perspective'] : [])],
-    instructions: de ? ['Ziehe jede Karte auf einen Platz der Skala. Du kannst jederzeit umsortieren. Ein Doppelklick vergrößert ein Bild.',
-      'Orientiere dich an der Aufgabe und den Beschriftungen der Skala. Die senkrechten Reihen sind zusätzliche Plätze mit demselben Wert. Belege alle Plätze; es gibt keine richtige oder falsche Lösung.']
-      : ['Drag every card into a place on the scale. Move cards again whenever you change your mind. Double-click an image to enlarge it.',
-        'Use the task and scale labels as your guide. Rows are extra places within the same score. Fill every place; there is no right or wrong answer.'],
+    steps: steps.map((step, index) => `${index + 1}. ${step}`),
+    nextRound: preSort ? `${base.nextRound} ${preSort}` : base.nextRound,
+    instructions: [
+      ...(preSort ? [preSort] : []),
+      de ? 'Ziehe jede Karte auf einen freien Platz der Skala. Alle Plätze in einer Spalte haben denselben Wert. Ein Doppelklick öffnet die Vorschau.'
+        : 'Drag each card to an empty place on the scale. All places in one column have the same value. Double-click a card to preview it.',
+      de ? 'Es gibt keine richtige oder falsche Lösung. Belege alle Plätze. Bis zum Abschluss kannst du noch umsortieren. Mit „Finish round“ schließt du die Runde ab.'
+        : 'There is no right or wrong answer. Fill every place. You can still move cards until you select “Finish round”.',
+    ],
     roundQuestions: study.discussionQuestions || base.roundQuestions,
     compareQuestions: multiple ? study.comparisonQuestions || base.compareQuestions : study.discussionQuestions || base.roundQuestions,
-    rolesTitle: de ? 'Für die Begleitung' : 'For facilitators',
-    roles: de ? 'Lasst die sortierende Person selbst entscheiden. Fragt nach den Begründungen und beobachtet Zögern, Änderungen und Hilfebedarf. Gebt keine richtige Platzierung vor.'
-      : 'Let the participant decide the placements. Ask about their reasons and observe hesitation, revisions and requests for help. Do not suggest a correct answer.',
-    export: de ? 'Klickt auf Export study und behaltet die heruntergeladene ZIP-Datei. Sie enthält die Sortierungen, Replays, Karten, Bildnachweise und results.csv. Ergebnisse werden nicht automatisch versendet.'
-      : 'Select Export study and keep the downloaded ZIP. It contains the sorts, replays, cards, credits and results.csv. Results are not sent automatically.',
+    rolesTitle: de ? 'Für die Studienleitung' : 'For facilitators',
+    roles: de ? 'Überlasse die Platzierung der teilnehmenden Person. Erkläre bei Bedarf die Bedienung. Frage bei der Besprechung offen nach, ohne eine Antwort vorzugeben.'
+      : 'Let the participant decide where to place each card. Explain the controls if needed. Ask open questions during the review.',
+    export: de ? '„Export study“ lädt eine ZIP-Datei mit den Karten, Quellen, Aufzeichnungen und Ergebnissen (results.csv) herunter. Die Daten bleiben auch im Browser.'
+      : '“Export study” downloads a ZIP file with the cards, credits, recordings and results (results.csv). The data also stays in this browser.',
   };
 }

@@ -92,7 +92,7 @@ describe('App setup card resize action', () => {
       expect(targetCard.style.height).toBe('169px');
     });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Undo\b/ }));
     await waitFor(() => {
       expect(targetCard.style.width).toBe('240px');
       expect(targetCard.style.height).toBe('135px');
@@ -127,7 +127,7 @@ describe('App setup card resize action', () => {
       expect(third.style.width).toBe(thirdBefore);
     });
 
-    await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await userEvent.click(screen.getByRole('button', { name: /^Undo\b/ }));
     await waitFor(() => {
       expect(first.style.width).toBe(firstBefore);
       expect(second.style.width).toBe(secondBefore);
@@ -176,7 +176,7 @@ describe('App setup card resize action', () => {
       await waitFor(() => {
         expect(card.style.width).not.toBe(before);
       });
-      await userEvent.click(screen.getByRole('button', { name: 'Undo' }));
+      await userEvent.click(screen.getByRole('button', { name: /^Undo\b/ }));
       await waitFor(() => {
         expect(card.style.width).toBe(before);
       });

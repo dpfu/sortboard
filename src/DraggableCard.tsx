@@ -41,6 +41,10 @@ function detectResizeEdge(localX: number, localY: number, width: number, height:
   return null;
 }
 
+export function cardLabel(card: CardData) {
+  return (card.kind === 'text' && card.meta.frontText?.trim()) || card.meta.name || `${card.kind} card`;
+}
+
 export interface DraggableCardProps {
   card: CardData;
   cardW: number;
@@ -58,7 +62,9 @@ export interface DraggableCardProps {
   onMoveEnd: (id: string, newX: number, newY: number, dropPoint?: { x: number; y: number }) => boolean | void;
   onResizeStart?: (id: string, pointer: ResizeStartPayload) => void;
   onSelectCard?: (id: string, options?: { toggle?: boolean }) => void;
-  onKeyboardMove?: (id: string, direction: 'left' | 'right' | 'up' | 'down') => void;
+  onKeyboardMove?: (id: string, direction: 'left' | 'right' | 'up' | 'down', detach?: boolean) => void;
+  onKeyboardStack?: (cardId: string) => void;
+  markedForStack?: boolean;
   keyboardDescriptionId?: string;
   locationLabel?: string;
   onDragTraceStart?: (id: string, x: number, y: number) => void;
@@ -85,6 +91,8 @@ function DraggableCardComponent({
   onResizeStart,
   onSelectCard,
   onKeyboardMove,
+  onKeyboardStack,
+  markedForStack,
   keyboardDescriptionId,
   locationLabel,
   onDragTraceStart,
@@ -136,7 +144,8 @@ function DraggableCardComponent({
   );
   const [resizeHotEdge, setResizeHotEdge] = React.useState<ResizeEdge | null>(null);
   const isKeyboardInteractive = mode === 'setup' ? !!onSelectCard : mode === 'sort' && !!onKeyboardMove;
-  const cardLabel = card.meta.name || card.meta.frontText || `${card.kind} card`;
+  const cardRef = React.useRef<HTMLDivElement>(null);
+  const keyboardMove = React.useRef(false);
   React.useEffect(() => {
     if (!canResize) {
       setResizeHotEdge(null);
@@ -203,7 +212,13 @@ function DraggableCardComponent({
       // Let nested controls, such as the video preview button, handle their own keys.
       if (event.target !== event.currentTarget) return;
 
-      if (event.key === 'Enter' && card.kind !== 'text' && (mode !== 'setup' || event.altKey)) {
+      if (event.key === 'Enter' && event.shiftKey && onKeyboardStack) {
+        event.preventDefault();
+        if (!event.repeat) onKeyboardStack(card.id);
+        return;
+      }
+
+      if (event.key === 'Enter' && onOpenPreview && (mode !== 'setup' || event.altKey)) {
         event.preventDefault(); onOpenPreview?.(card.id); return;
       }
 
@@ -227,9 +242,11 @@ function DraggableCardComponent({
                 : null;
       if (!direction) return;
       event.preventDefault();
-      onKeyboardMove(card.id, direction);
+      keyboardMove.current = true;
+      if (event.shiftKey && card.stackId) onKeyboardMove(card.id, direction, true);
+      else onKeyboardMove(card.id, direction);
     },
-    [card.id, card.kind, mode, onBringToFront, onKeyboardMove, onOpenPreview, onSelectCard]
+    [card.id, card.stackId, mode, onBringToFront, onKeyboardMove, onKeyboardStack, onOpenPreview, onSelectCard]
   );
 
   const handleClick = React.useCallback(
@@ -251,11 +268,20 @@ function DraggableCardComponent({
       } ${
         resizeHotEdge && canResize ? `isResizeHot--${resizeHotEdge}` : ''
       }`}
+      ref={cardRef}
       data-testid={`card-${card.id}`}
+      data-marked-for-stack={markedForStack || undefined}
+      onBlur={() => { keyboardMove.current = false; }}
+      onAnimationComplete={() => {
+        // A spring can settle outside the view long after the keydown frame.
+        if (!keyboardMove.current || document.activeElement !== cardRef.current) return;
+        keyboardMove.current = false;
+        cardRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      }}
       role={mode === 'setup' && isKeyboardInteractive ? 'button' : mode === 'sort' && isKeyboardInteractive ? 'group' : undefined}
       aria-roledescription={mode === 'sort' && isKeyboardInteractive ? 'movable card' : undefined}
       tabIndex={isKeyboardInteractive ? 0 : -1}
-      aria-label={`Card: ${cardLabel}${locationLabel ? `. Current area: ${locationLabel}` : ''}`}
+      aria-label={`Card: ${cardLabel(card)}${locationLabel ? `. Current area: ${locationLabel}` : ''}`}
       aria-describedby={isKeyboardInteractive ? keyboardDescriptionId : undefined}
       aria-pressed={mode === 'setup' ? !!isSelected : undefined}
       style={{ x, y, zIndex: card.z, rotate, width: cardW, height: cardH }}
@@ -308,6 +334,7 @@ function DraggableCardComponent({
         const container = scrollContainerRef?.current;
         if (!container) return;
         stopDragScroll();
+        const toolbarHeight = liftedCardW ? 0 : parseFloat(getComputedStyle(container).getPropertyValue('--toolbar-height')) || 0;
         const pointer = e as PointerEvent;
         const drag = { anchorX: pointerAnchor.current.x, anchorY: pointerAnchor.current.y,
           pointerX: pointer.clientX, pointerY: pointer.clientY, frame: 0 };
@@ -327,7 +354,7 @@ function DraggableCardComponent({
               : point > end - band ? DRAG_SCROLL_SPEED_PX_PER_SEC * clamp((point - end + band) / band, 0, 1) : 0;
           };
           const vx = velocity(drag.pointerX, rect.left, rect.right);
-          const vy = velocity(drag.pointerY, rect.top, rect.bottom);
+          const vy = velocity(drag.pointerY, rect.top + toolbarHeight, rect.bottom);
           if (vx || vy) edgeSince ??= time;
           else edgeSince = null;
           // Briefly passing the edge on a normal drop must not nudge the board.
@@ -374,15 +401,11 @@ function DraggableCardComponent({
           animate(y, card.y, transition);
         }
       }}
-      onDoubleClick={() => {
-        if (card.kind !== 'text') {
-          onOpenPreview?.(card.id);
-        }
-      }}
+      onDoubleClick={() => onOpenPreview?.(card.id)}
     >
       <div className="card__surface">
         <CardPreview card={card} onOpenPreview={onOpenPreview}
-          showPreviewButton={mode !== 'setup' && (card.kind !== 'image' || !scrollContainerRef || Math.min(cardW, cardH) >= 80)} />
+          showPreviewButton={mode !== 'setup' && (card.kind !== 'image' || !liftedCardW || Math.min(cardW, cardH) >= 80)} />
 
         {mode === 'setup' ? (
           <div className="card__chrome">
@@ -401,11 +424,11 @@ function DraggableCardComponent({
 function BoardCard(props: DraggableCardProps) {
   if (props.mode !== 'end') return <DraggableCardComponent {...props} />;
   const { card, cardW, cardH, locationLabel, onOpenPreview } = props;
-  const label = card.meta.name || card.meta.frontText || `${card.kind} card`;
+  const label = cardLabel(card);
   return <div className="card card--sort card--static" data-testid={`card-${card.id}`} tabIndex={-1}
     aria-label={`Card: ${label}${locationLabel ? `. Current area: ${locationLabel}` : ''}`}
     style={{ transform: `translate(${card.x}px, ${card.y}px)`, zIndex: card.z, width: cardW, height: cardH }}
-    onDoubleClick={() => { if (card.kind !== 'text') onOpenPreview?.(card.id); }}>
+    onDoubleClick={() => onOpenPreview?.(card.id)}>
     <div className="card__surface"><CardPreview card={card} onOpenPreview={onOpenPreview} showPreviewButton /></div>
   </div>;
 }

@@ -30,6 +30,10 @@ export function setupAppTests({ seed = true, size = () => ({ width: 1200, height
 
   beforeEach(async () => {
     sessionStorage.clear();
+    vi.spyOn(window, 'confirm').mockImplementation(message => {
+      if (message?.startsWith('Finish without moving')) return true;
+      throw new Error('Unexpected confirmation: ' + message);
+    });
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     const persist = await import('../persist');
     await persist.persistDeleteAll();

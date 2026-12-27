@@ -18,7 +18,7 @@ describe('App sorting workflow', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Start sorting' }));
 
-    await screen.findByRole('button', { name: 'Leave sorting' });
+    await screen.findByRole('button', { name: 'Discard this sort' });
     expect(screen.getByTestId('recording-status').textContent).toBe('Recording · 0 actions');
     expect(screen.queryByRole('button', { name: 'Project menu' })).toBeNull();
     expect(container.querySelector('.card--sort')).toBeTruthy();
@@ -51,12 +51,12 @@ describe('App sorting workflow', () => {
 
     const confirmSpy = vi.spyOn(window, 'confirm');
     confirmSpy.mockReturnValueOnce(false);
-    await userEvent.click(await screen.findByRole('button', { name: 'Leave sorting' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard this sort' }));
     expect(confirmSpy).toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'Finish sorting' })).toBeTruthy();
 
     confirmSpy.mockReturnValueOnce(true);
-    await userEvent.click(screen.getByRole('button', { name: 'Leave sorting' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Discard this sort' }));
     await screen.findByRole('button', { name: 'Start sorting' });
   });
 
@@ -74,7 +74,7 @@ describe('App sorting workflow', () => {
     }, { timeout: 3000 });
 
     vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await userEvent.click(await screen.findByRole('button', { name: 'Leave sorting' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Discard this sort' }));
     await screen.findByRole('button', { name: 'Start sorting' });
 
     await waitFor(async () => {
@@ -90,7 +90,7 @@ describe('App sorting workflow', () => {
     firstRender.unmount();
     const secondRender = await renderAppReady();
     await userEvent.click(screen.getByRole('button', { name: 'Start sorting' }));
-    await screen.findByRole('button', { name: 'Leave sorting' });
+    await screen.findByRole('button', { name: 'Discard this sort' });
 
     const sortCardA = secondRender.container.querySelector(`[data-testid="card-${imageA.id}"]`) as HTMLElement;
     const sortCardB = secondRender.container.querySelector(`[data-testid="card-${imageB.id}"]`) as HTMLElement;
@@ -147,7 +147,7 @@ describe('App sorting workflow', () => {
     firstRender.unmount();
     const secondRender = await renderAppReady();
     await userEvent.click(screen.getByRole('button', { name: 'Start sorting' }));
-    await screen.findByRole('button', { name: 'Leave sorting' });
+    await screen.findByRole('button', { name: 'Discard this sort' });
 
     const sortCard = secondRender.container.querySelector('[data-testid="card-img-portrait-1"]') as HTMLElement;
     expect(sortCard).toBeTruthy();

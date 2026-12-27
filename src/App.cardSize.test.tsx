@@ -62,6 +62,20 @@ describe('App setup card size slider', () => {
     });
   });
 
+  it('undoes a whole slider drag and can redo its final value', async () => {
+    await renderAppReady();
+    const slider = screen.getByLabelText('Card size') as HTMLInputElement;
+    const initial = slider.value;
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: '280' } });
+    fireEvent.change(slider, { target: { value: '304' } });
+    fireEvent.lostPointerCapture(slider);
+    await userEvent.click(screen.getByRole('button', {name: 'Undo resize cards'}));
+    await waitFor(() => expect(slider.value).toBe(initial));
+    await userEvent.click(screen.getByRole('button', {name: 'Redo resize cards'}));
+    await waitFor(() => expect(slider.value).toBe('304'));
+  });
+
   it('keeps per-card resize scale when global card size changes', async () => {
     const view = await renderAppReady();
     const cards = Array.from(view.container.querySelectorAll('.card')) as HTMLElement[];

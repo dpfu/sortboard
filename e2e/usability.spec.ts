@@ -78,7 +78,7 @@ test('@smoke welcomes a new colleague, saves the result, and starts fresh after 
   await expect(page.locator('[data-testid^="surface-work-area-"] .boardSurface__count')).toHaveText('0');
   await page.getByRole('button', { name: 'New sorting session' }).click();
   await expect(page.locator('[data-testid^="surface-work-area-"] .boardSurface__count')).toHaveText('15');
-  await handleDialog(page, () => page.getByRole('button', { name: 'Leave sorting' }).click());
+  await handleDialog(page, () => page.getByRole('button', { name: 'Discard this sort' }).click());
   await expect(page.getByRole('button', { name: 'Recordings (1)' })).toBeVisible();
   await page.reload();
   await page.getByRole('button', { name: 'Recordings (1)' }).click();

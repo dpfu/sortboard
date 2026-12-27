@@ -28,7 +28,10 @@ test('@smoke starts blank without demo data and returns to welcome after deletin
   await page.goto('/');
   const welcome = page.getByRole('dialog', { name: 'Welcome to SortBoard' });
   await expect(welcome).toBeVisible();
-  await expect(welcome).toContainText('Nothing you add is uploaded to a server or cloud service.');
+  await expect(welcome).toContainText('SortBoard never uploads your files.');
+  await expect(welcome).toHaveAccessibleDescription(/Projects and recordings stay in this browser/);
+  await expect(welcome.getByRole('button', { name: 'Start with a blank project', exact: true }))
+    .toHaveAccessibleDescription('Add your own text, images or videos.');
   expect(await localCounts(page)).toEqual({ projects: 0, assets: 0 });
   await expect(cards(page)).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -90,6 +93,14 @@ test('imports a saved project directly from welcome', async ({ page }) => {
   await resetAppState(page);
   await page.goto('/');
   const welcome = page.getByRole('dialog', { name: 'Welcome to SortBoard' });
+  await page.setViewportSize({ width: 900, height: 650 });
+  await page.getByTestId('project-import-input').setInputFiles({
+    name: 'broken.zip', mimeType: 'application/zip', buffer: Buffer.from('not a ZIP'),
+  });
+  const problem = page.getByRole('alert');
+  await expect(problem).toContainText('export it again on the original device');
+  await expect(problem).toBeInViewport({ ratio: 1 });
+  expect(await localCounts(page)).toEqual({ projects: 0, assets: 0 });
   const chooser = page.waitForEvent('filechooser');
   await welcome.getByRole('button', { name: 'Import project', exact: true }).click();
   await (await chooser).setFiles({ name: 'test-project.sortboard.zip', mimeType: 'application/zip', buffer: Buffer.from(await testProjectArchive()) });
