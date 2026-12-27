@@ -92,7 +92,8 @@ export function StudySetupDialog({ study, projectName, instructions, workflow, c
   return <dialog ref={dialog} className="studySetup" aria-labelledby="qsort-design-title" onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}>
     <form onSubmit={event => void save(event)}>
       <header><h2 id="qsort-design-title">Q-Sort design</h2><button type="button" className="btn btn--ghost btn--icon" aria-label="Close" disabled={busy} onClick={onClose}><X /></button></header>
-      <fieldset disabled={busy} className="studySetup__body" aria-label="Study settings">
+      <div className="studySetup__body">
+      <fieldset disabled={busy} aria-label="Study settings">
         <section><h3>Tasks</h3>
           <p className="hint">Each round uses the same cards. Participants see the task while sorting. The title identifies the round in results.csv.</p>
           {draft.rounds.map((round, index) => <div key={round.id} className="studySetup__round">
@@ -140,6 +141,7 @@ export function StudySetupDialog({ study, projectName, instructions, workflow, c
           </details>
         </section>
       </fieldset>
+      </div>
       <footer>{error ? <p role="alert">{error}</p> : study ? <span className="hint">Saving changes starts a fresh set of rounds. Earlier recordings stay in Recordings.</span> : null}<button type="button" className="btn btn--ghost" disabled={busy} onClick={onClose}>Cancel</button><button className="btn" disabled={busy}>{busy ? 'Saving…' : 'Save design'}</button></footer>
     </form>
   </dialog>;

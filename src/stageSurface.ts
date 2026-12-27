@@ -163,11 +163,15 @@ function activeDropState(
 
 export type SurfaceViewport = { width: number; height: number; studyTextLayout?: StudyTextLayout };
 
-function getViewportSize(viewport: SurfaceViewport | undefined) {
+function surfaceWidth(width: number, compact: boolean) {
+  return Math.max(compact ? 560 : 720, Math.round(width || 1200));
+}
+
+function getViewportSize(viewport: SurfaceViewport, compact: boolean) {
   return {
-    studyTextLayout: viewport?.studyTextLayout,
-    width: Math.max(720, Math.round(viewport?.width || 1200)),
-    height: Math.max(520, Math.round(viewport?.height || 800)),
+    studyTextLayout: viewport.studyTextLayout,
+    width: surfaceWidth(viewport.width, compact),
+    height: Math.max(520, Math.round(viewport.height || 800)),
   };
 }
 
@@ -495,8 +499,8 @@ function buildQSortScene(
 }
 
 // Earlier recordings retain the shelf layout and its original card geometry.
-export function studyGridWidths(viewportWidth: number, count: number) {
-  const width = Math.max(672, Math.round(viewportWidth) - 48);
+export function studyGridWidths(viewportWidth: number, count: number, preview = false) {
+  const width = surfaceWidth(viewportWidth, preview) - 48;
   const bucketW = Math.floor((width - QSORT_BUCKET_GAP * (count - 1)) / count);
   return { width, bucketW };
 }
@@ -515,10 +519,14 @@ function buildQSortGridScene(
   const gap = 8;
   const singleTray = surface.lanes.length === 1;
   const cleanStudy = layoutVersion === 4;
+  const preview = cleanStudy && mode === 'setup';
   const top = mode === 'setup' ? 20 : cleanStudy ? 80 : singleTray ? 124 : 84;
-  const { width, bucketW } = studyGridWidths(viewport.width, surface.buckets.length);
+  const { width, bucketW } = studyGridWidths(viewport.width, surface.buckets.length, preview);
   const laneW = Math.floor((width - QSORT_LANE_GAP * (surface.lanes.length - 1)) / surface.lanes.length);
-  const columns = Math.max(1, Math.min(cleanStudy ? cards.length || 1 : Infinity, Math.floor((laneW - 24 + gap) / 92)));
+  const maxColumns = Math.max(1, Math.floor((laneW - 24 + gap) / (preview ? 68 : 92)));
+  const count = cards.length || 1;
+  const columns = preview && singleTray ? Math.ceil(count / Math.ceil(count / maxColumns))
+    : cleanStudy ? Math.min(count, maxColumns) : maxColumns;
   const cellW = Math.floor((laneW - 24 - gap * (columns - 1)) / columns);
   const presort = workflow.widgets.find((entry): entry is PreSortWidgetData => entry.kind === 'pre-sort');
   // Keep each card's tray place when others are ranked. The pre-sort assignment
@@ -537,6 +545,7 @@ function buildQSortGridScene(
   const room = viewport.height - top - trayTopInset - 16 - (rows - 1) * gap - 20 -
     (layout?.promptHeight ?? 72) - (layout?.headerHeight ?? 64) - (singleTray ? 64 : 88) - pad;
   const cellH = !cleanStudy ? clamp(Math.round(cellW * 0.9), 68, singleTray ? 80 : 88)
+    : preview ? clamp(Math.round(cellW * 0.9), 60, 96)
     : layout?.compactTray ? clamp(Math.floor(room / rows), 76, 104) : 104;
   const trayH = trayTopInset + rows * cellH + (rows - 1) * gap + (cleanStudy ? 16 : 12);
   const leftColumnRect = { x: pad, y: top + (mode === 'setup' ? 52 : 0), w: width, h: trayH };
@@ -582,10 +591,9 @@ export function buildStageSurfaceScene(
   layoutVersion: 1 | 2 | 3 | 4 = 3
 ): StageSurfaceScene {
   const stageKind = getStageById(workflow, stageId)?.kind || 'closed-sort';
-  const viewport = getViewportSize(viewportInput);
-  if (stageKind !== 'qsort' && layoutVersion !== 1) {
-    viewport.width = Math.max(560, Math.round(viewportInput.width || 1200));
-  }
+  // Only the setup preview shares its width with the sidebar. Preserve recorded coordinates.
+  const compact = stageKind === 'qsort' ? layoutVersion === 4 && mode === 'setup' : layoutVersion !== 1;
+  const viewport = getViewportSize(viewportInput, compact);
   if (stageKind === 'qsort') {
     const scene = buildQSortScene(workflow, stageId, cards, selectedWidgetId, mode, viewport, activeDrop);
     return layoutVersion >= 3 ? buildQSortGridScene(scene, workflow, cards, mode, viewport, layoutVersion as 3 | 4) : scene;

@@ -294,7 +294,7 @@ function countRecordedViewChanges(track: RecordingSession['cameraTrack']) {
 function sortTypeDescription(type: SortType) {
   if (type === 'closed') return 'Participants place each card in a category you define.';
   if (type === 'qsort') return 'Participants rank cards on a scale with a set number of places per column.';
-  return 'Participants arrange cards freely on the board.';
+  return 'Participants arrange cards freely.';
 }
 
 type ZoomControlsProps = {
@@ -5126,9 +5126,12 @@ export default function App() {
                       className="btn btn--ghost btn--tiny"
                       disabled={isProjectBusy || !fullscreen.supported || fullscreen.pending}
                       aria-pressed={isReplayFullscreen}
+                      aria-label={isReplayFullscreen ? 'Exit full screen' : 'Full screen'}
+                      title={isReplayFullscreen ? 'Exit full screen (Esc)' : 'Full screen'}
                       onClick={handleReplayFullscreen}
                     >
-                      {isReplayFullscreen ? <Minimize /> : <Maximize />}{isReplayFullscreen ? 'Exit full screen' : 'Full screen'}
+                      {isReplayFullscreen ? <Minimize /> : <Maximize />}
+                      <span className="toolbarLabel">{isReplayFullscreen ? 'Exit full screen' : 'Full screen'}</span>
                     </button>
                 </div>
               <div className="replayTimelineBar">

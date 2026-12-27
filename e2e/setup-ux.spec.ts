@@ -61,6 +61,27 @@ test('tab leaves the project menu and edits invalidate the export status', async
   await expect(page.locator('.card')).toHaveCount(2);
 });
 
+test('shows both ends of a Q-Sort scale beside the setup sidebar on a small laptop', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 650 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /Start with a demo project/ }).click();
+  await page.getByRole('radio', { name: /^Q-Sort/ }).check();
+  await page.getByRole('button', { name: 'Open demo with 24 images' }).click();
+  await page.getByRole('button', { name: 'Set up tasks and rounds' }).click();
+  await page.getByLabel('Task for round 1').fill('How well does each image match your idea of friendship?');
+  await page.getByLabel('Pre-sort before each round').uncheck();
+  await page.getByRole('button', { name: 'Save design' }).click();
+  const board = page.getByTestId('board-root');
+  const headers = board.locator('.widgetBucket__footer');
+  await expect(headers.first()).toBeInViewport({ ratio: 0.99 });
+  await expect(headers.last()).toBeInViewport({ ratio: 0.99 });
+  expect(await board.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const overview = page.getByRole('button', { name: 'Study overview' });
+  expect(await overview.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
+  await overview.click();
+  await expect(page.getByRole('button', { name: 'Start sorting', exact: true })).toBeInViewport({ ratio: 1 });
+});
+
 test('pause is resumable and finishing with no actions can be cancelled', async ({page}) => {
   await createTextCardProject(page, 1);
   const click = (name:string) => page.getByRole('button',{name,exact:true}).click();
@@ -70,6 +91,11 @@ test('pause is resumable and finishing with no actions can be cancelled', async 
   await click('Resume sorting');
   await handleDialog(page, () => click('Finish sorting'), { accept:true, messageIncludes:'without moving' });
   await expect(page.getByText('Result',{exact:true})).toBeVisible();
+  await page.setViewportSize({ width: 900, height: 650 });
+  const fullscreen = page.getByRole('button', { name: 'Full screen', exact: true });
+  await expect(fullscreen).toBeInViewport({ ratio: 1 });
+  const play = await page.getByRole('button', { name: 'Play recording' }).boundingBox();
+  expect(Math.abs((await fullscreen.boundingBox())!.y - play!.y)).toBeLessThan(3);
   await click('View');
   const events = page.getByRole('group', {name:'Recorded events'}).getByRole('button');
   await expect(events).toHaveText([/Sorting paused$/, /Sorting resumed$/]);

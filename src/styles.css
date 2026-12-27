@@ -1918,10 +1918,10 @@ textarea {
 .detailsPanel--floating { position: absolute; right: 12px; top: 12px; bottom: 12px; width: 320px; z-index: 90; overflow: auto; border: 1px solid var(--line); background: #fff; }
 .detailsOpenButton { position: absolute; bottom: 14px; right: 14px; z-index: 60; box-shadow: var(--shadow); }
 .sortProjectName { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; }
-.controlsDialog { position: relative; overflow: auto; background: white; width: min(600px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); padding: 24px; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); box-shadow: var(--shadow-lift); }
-.controlsDialog header { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.controlsDialog { position: relative; overflow: auto; background: white; width: min(600px, calc(100vw - 32px)); max-height: calc(100dvh - 40px); padding: 0 24px 24px; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); box-shadow: var(--shadow-lift); }
+.controlsDialog header { position: sticky; top: 0; padding: 18px 0 12px; background: var(--panel-bg); display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .controlsDialog h2 { margin: 0; font-size: 22px; }
-.controlsDialog dl { margin: 24px 0 0; }
+.controlsDialog dl, .controlsDialog dl > div:first-child { margin: 0; }
 .controlsDialog dt { font-weight: 650; }
 .controlsDialog dd { margin: 5px 0 0; color: var(--muted); }
 
@@ -2025,7 +2025,7 @@ input, textarea, select { border-color: var(--line-strong); border-radius: var(-
 .appHeader__nav button.isActive { color: var(--accent); background: var(--panel-bg); box-shadow: 0 1px 3px rgba(24,39,28,.1); }
 .appHeader__nav button.isActive .navCount { background: var(--accent-soft); color: var(--accent); }
 .appHeader__tools { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: 0 0 auto; }
-.appHeader__tools > .btn--ghost { background: transparent; border-color: transparent; }
+.appHeader__tools > .btn--ghost { white-space: nowrap; background: transparent; border-color: transparent; }
 .appHeader__start { margin-left: 4px; white-space: nowrap; }
 .projectMenu { position: relative; min-width: 100px; max-width: 310px; }
 .appHeader > .projectMenu { flex: 0 1 330px; max-width: 340px; padding-right: 18px; border-right: 1px solid var(--line); }
@@ -2107,11 +2107,20 @@ input, textarea, select { border-color: var(--line-strong); border-radius: var(-
 .boardQSort__leftColumn .boardSurface__title { font-size: 15px; font-weight: 650; line-height: 1.4; letter-spacing: 0; }
 .boardQSort__leftColumn .boardSurface__count { background: transparent; font-size: 12px; font-weight: 500; color: var(--muted); }
 .boardQSort__leftColumn .boardSurface--sink::after { content: none; }
+@media (max-height: 740px) {
+  .panel__demos { padding-block: 8px; }
+  .panel__section { padding-block: 10px; }
+  .dropzone { padding-block: 8px; }
+  .toggleSettingGroup { margin-top: 8px; }
+  .toggleSetting { padding: 8px; gap: 8px; }
+}
 @media (max-width: 1150px) {
+  .replayPlayback > .btn { padding-inline: 8px; gap: 6px; }
+  .replayPlayback .toolbarLabel { display: none; }
   .appHeader { gap: 10px; padding: 0 12px; }
   .appHeader__brand span, .appHeader__tools .toolbarLabel { display: none; }
   .appHeader > .projectMenu { flex-basis: 210px; padding-right: 10px; }
-  .appHeader__tools > .btn--ghost, .appHeader__tools .projectInstructions summary { width: 34px; height: 34px; padding: 7px; }
+  .appHeader__tools > :is(.btn--tiny, .btn--icon), .appHeader__tools .projectInstructions summary { width: 34px; height: 34px; padding: 7px; }
 }
 @media (max-width: 900px) {
   .appHeader__nav button { padding: 7px; gap: 5px; }

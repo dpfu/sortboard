@@ -17,9 +17,9 @@ export function displayLabel(label: string) {
 
 // Measure once with the board's actual fonts. Replay and resume must use the
 // original dimensions even when the new window would wrap text differently.
-export function measureStudyText(study: StudyDefinition, prompt: string, viewportWidth: number): StudyTextLayout {
+export function measureStudyText(study: StudyDefinition, prompt: string, viewportWidth: number, preview = false): StudyTextLayout {
   const anchors = studyCopy(study).scale;
-  const { width, bucketW } = studyGridWidths(viewportWidth, study.scale.length);
+  const { width, bucketW } = studyGridWidths(viewportWidth, study.scale.length, preview);
   const probe = document.createElement('div');
   probe.className = 'boardSurface--qsortGrid boardSurface--study';
   probe.lang = study.taskLanguage || 'en';
@@ -56,7 +56,7 @@ export function measureStudyText(study: StudyDefinition, prompt: string, viewpor
 export function useStudyPreviewLayout(study: StudyDefinition | undefined, width: number) {
   const [layout, setLayout] = React.useState<StudyTextLayout>();
   React.useLayoutEffect(() => {
-    const next = study && measureStudyText(study, study.rounds[0].prompt, width);
+    const next = study && measureStudyText(study, study.rounds[0].prompt, width, true);
     setLayout(prev => prev?.promptHeight === next?.promptHeight && prev?.headerHeight === next?.headerHeight ? prev : next);
   }, [study, width]);
   return layout;
